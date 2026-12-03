@@ -1,0 +1,1420 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laby CUDA i OpenMP 1–7</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono&display=swap" rel="stylesheet">
+<style>
+/* VOICE: rzeczowa notatka techniczna, krótko.
+   IDEA: karta pomiarowa przyrządu – każdy lab to jeden odczyt.
+   PICTURE: pasek pamięci GPU pokazujący, gdzie idzie atomicAdd (global vs shared).
+   COLOUR and TYPE: aluminium, czerń, pomarańczowy wskaźnik; Geist.
+   LAYOUT: tytuł, schemat, potem cztery karty labów w siatce. */
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#fff,#1d1f22);--ink:light-dark(#111,#eceef0);--mut:light-dark(#555a60,#9aa0a6);--line:light-dark(#d3d5d9,#2c2f33);--acc:#ff4f00}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.05;font-weight:600;margin:0 0 10px;text-wrap:balance}
+.lead{color:var(--mut);max-width:62ch;margin:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:16px}
+.lab{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:22px 24px}
+.lab h2{font-size:22px;margin:0 0 2px;font-weight:600}
+.lab .task{color:var(--mut);margin:0 0 14px;font-size:15px}
+.lab h3{font-size:13px;font-weight:600;margin:14px 0 4px;color:var(--acc)}
+.lab ul{margin:0;padding-left:18px}.lab li{margin:3px 0}
+code{font:14px 'Geist Mono',ui-monospace,monospace;background:light-dark(#f0f1f3,#26292d);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px 24px;margin-top:24px}
+.fig p{margin:0 0 12px;font-weight:500}
+.row{display:flex;align-items:center;gap:12px;margin:8px 0;flex-wrap:wrap}
+.row b{width:150px;font-weight:500;font-size:14px}
+.bar{flex:1;display:flex;gap:2px;min-width:200px}
+.bar i{height:22px;flex:1;background:var(--acc);border-radius:2px}
+.bar i.s{background:var(--line)}
+.row small{color:var(--mut);font-size:13px;width:170px}
+.note{color:var(--mut);font-size:14px;margin-top:20px}
+.sec{font-size:26px;font-weight:600;margin:0 0 6px}
+.diff{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:10px}
+.diff summary{cursor:pointer;padding:12px 18px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;min-height:44px;align-items:center}
+.diff summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.st{font-size:14px}.st i{color:var(--mut);font-style:normal;margin-left:6px}.pa{color:#1a7f37}.mi{color:#cf222e}
+.diff pre{margin:0;overflow-x:auto;border-top:1px solid var(--line);font:13px/1.5 'Geist Mono',ui-monospace,monospace;padding:10px 0}
+.diff pre span{display:block;min-width:max-content;padding:0 18px;white-space:pre}
+.diff .a{background:light-dark(#e6ffec,#12301c)}.diff .d{background:light-dark(#ffebe9,#3a1418)}.diff .h{color:var(--mut);background:light-dark(#f0f1f3,#26292d)}
+</style>
+</head>
+<body>
+<div class="band">
+  <h1>Laby 1–7 (CUDA i OpenMP): co się zmieniło i dlaczego</h1>
+  <p class="lead">W każdym labie wyszedłem od przykładów prowadzącego i zostawiłem ich strukturę (nazwy zmiennych, obsługa błędów, pomiar czasu). Zmieniona jest tylko logika zadania. W labach 3 i 5–7 przykłady tylko demonstrowały mechanizm, więc rozwiązania są w nowych plikach, a przykłady zostały bez zmian.</p>
+
+  <div class="fig" aria-label="Porównanie liczby operacji atomicAdd na pamięci globalnej">
+    <p>Lab 1 w jednym obrazku: ile razy wątki zapisują do globalnej sumy</p>
+    <div class="row"><b>raw.cu</b><div class="bar" id="raw"></div><small>1 atomicAdd na element</small></div>
+    <div class="row"><b>shared.cu</b><div class="bar" id="shr"></div><small>1 atomicAdd na blok</small></div>
+  </div>
+</div>
+
+<div class="band" style="padding-top:0">
+  <div class="grid">
+    <section class="lab">
+      <h2>Lab 1: średnia</h2>
+      <p class="task">Średnia z N losowych liczb z przedziału &lt;A;B&gt;, wersja bez pamięci współdzielonej i z nią.</p>
+      <h3>Zmiany</h3>
+      <ul>
+        <li><code>raw.cu</code>, <code>shared.cu</code>: histogram zastąpiony sumą, program pyta o <code>N A B</code>.</li>
+        <li>Na końcu wypisuje średnią z GPU i średnią z CPU do porównania.</li>
+        <li>Dwa pomiary czasu: sam kernel oraz całość z kopiowaniem danych. Kernel shared ~0,25 ms vs raw ~4,5 ms (~20×), ale w całości dominuje kopiowanie (~3,8 vs ~8 ms).</li>
+      </ul>
+      <h3>Rozwiązanie i dlaczego</h3>
+      <ul>
+        <li><b>raw</b>: każdy wątek robi <code>atomicAdd</code> do jednej globalnej sumy. Proste, ale wszystkie wątki walczą o jedną komórkę.</li>
+        <li><b>shared</b>: blok sumuje swoje 1024 liczby w pamięci współdzielonej, parami (1024 → 512 → … → 1). Do pamięci globalnej trafia jeden <code>atomicAdd</code> na blok, dlatego ta wersja jest szybsza.</li>
+        <li>Suma jest typu <code>long long</code>, żeby nie przepełnić <code>int</code>.</li>
+      </ul>
+    </section>
+
+    <section class="lab">
+      <h2>Lab 2: histogram</h2>
+      <p class="task">Histogram N liczb z przedziału &lt;0;MAX&gt;, wersja bez strumieni i ze strumieniami.</p>
+      <h3>Zmiany</h3>
+      <ul>
+        <li><code>default.cu</code>, <code>streams.cu</code>: liczniki parzystych i nieparzystych zastąpione tablicą <code>histogram[MAX+1]</code>, <code>MAX = 100</code>.</li>
+        <li>Kernel robi <code>atomicAdd(&amp;histogram[x], 1)</code>.</li>
+        <li>W <code>streams.cu</code> usunięty zbędny <code>malloc</code>, nadpisywany potem przez <code>cudaMallocHost</code>.</li>
+      </ul>
+      <h3>Rozwiązanie i dlaczego</h3>
+      <ul>
+        <li>Przykłady liczyły to samo, tylko z dwoma licznikami. Wystarczyło zamienić je na tablicę.</li>
+        <li>Wersja ze strumieniami dzieli dane na 4 części: kopiowanie jednej części nakłada się na liczenie innej.</li>
+      </ul>
+    </section>
+
+    <section class="lab">
+      <h2>Lab 3: quicksort</h2>
+      <p class="task">Quicksort z dynamic parallelism.</p>
+      <h3>Zmiany</h3>
+      <ul>
+        <li>Nowy plik <code>quicksort.cu</code>. Przykłady zostały bez zmian.</li>
+        <li>Kompilacja: <code>nvcc -rdc=true quicksort.cu -o quicksort</code></li>
+      </ul>
+      <h3>Rozwiązanie i dlaczego</h3>
+      <ul>
+        <li>Kernel dzieli tablicę względem elementu środkowego (pivota), potem uruchamia 2 kernele potomne. Każdy działa w osobnym strumieniu, więc obie połowy sortują się równolegle.</li>
+        <li>Fragmenty poniżej 32 elementów i rekurencja głębsza niż 16 poziomów idą do insertion sorta. Uruchamianie kerneli dla kilku liczb nie ma sensu, a głębokość zagnieżdżenia jest ograniczona.</li>
+        <li>Na końcu program sprawdza, czy tablica jest posortowana.</li>
+      </ul>
+    </section>
+
+    <section class="lab">
+      <h2>Lab 4: liczba pierwsza</h2>
+      <p class="task">Test pierwszości, wersja bez Unified Memory i z nią.</p>
+      <h3>Zmiany</h3>
+      <ul>
+        <li><code>raw.cu</code>, <code>unified.cu</code>: ciąg arytmetyczny zastąpiony testem pierwszości liczby podanej przez użytkownika.</li>
+      </ul>
+      <h3>Rozwiązanie i dlaczego</h3>
+      <ul>
+        <li>Każdy wątek sprawdza jeden dzielnik z zakresu od 2 do √n. Jeśli dzieli liczbę, ustawia <code>isPrime = 0</code>. Wystarczy sprawdzić do √n, bo każdy większy dzielnik ma parę poniżej √n.</li>
+        <li><b>raw</b>: flaga przez <code>cudaMalloc</code> i <code>cudaMemcpy</code> w obie strony.</li>
+        <li><b>unified</b>: flaga przez <code>cudaMallocManaged</code>, bez kopiowania, wystarczy <code>cudaDeviceSynchronize</code>.</li>
+      </ul>
+    </section>
+    <section class="lab">
+      <h2>Lab 5: histogram w OpenMP</h2>
+      <p class="task">Wielowątkowy histogram N liczb. Trzeba wybrać i uzasadnić metodę synchronizacji oraz dodać assercję: suma = N.</p>
+      <h3>Zmiany</h3>
+      <ul>
+        <li>Nowy plik <code>histogram.c</code>. Przykład został bez zmian.</li>
+      </ul>
+      <h3>Rozwiązanie i dlaczego</h3>
+      <ul>
+        <li>Każdy wątek liczy do własnego lokalnego histogramu (bez synchronizacji), a na końcu dodaje go do globalnego w <code>omp critical</code>.</li>
+        <li>Dlaczego <code>critical</code>: wykonuje się 16 razy (raz na wątek) zamiast 100 mln razy, jak <code>atomic</code> albo lock na każdym elemencie.</li>
+        <li>Assercje: suma = N i każdy kubełek zgodny z wersją na 1 wątku. 100 mln liczb: ~10 ms wobec ~61 ms (~6×). Ograniczeniem jest przepustowość pamięci.</li>
+      </ul>
+    </section>
+
+    <section class="lab">
+      <h2>Lab 6: quicksort w OpenMP</h2>
+      <p class="task">Quicksort z zagnieżdżoną równoległością, bez tasków.</p>
+      <h3>Zmiany</h3>
+      <ul>
+        <li>Nowy plik <code>quicksort.c</code>. Przykład został bez zmian.</li>
+      </ul>
+      <h3>Rozwiązanie i dlaczego</h3>
+      <ul>
+        <li>Po podziale obie połowy sortuje <code>parallel sections num_threads(2)</code>. Rekurencja otwiera nowy region w regionie, więc wątków jest 1 → 2 → 4 → 8 → 16.</li>
+        <li><code>omp_set_max_active_levels(4)</code> zamiast przestarzałego <code>omp_set_nested</code>. Kawałki poniżej 10 000 elementów idą bez nowego regionu.</li>
+        <li>10 mln liczb: ~330 ms wobec ~930 ms (~2,8×). Nie 16×, bo pierwszy podział całej tablicy robi jeden wątek (prawo Amdahla).</li>
+      </ul>
+    </section>
+
+    <section class="lab">
+      <h2>Lab 7: CUDA + OpenMP</h2>
+      <p class="task">Dowolny problem, który zyskuje na CUDA i OpenMP razem, inny niż przykład.</p>
+      <h3>Zmiany</h3>
+      <ul>
+        <li>Nowe pliki <code>mandelbrot.h</code>, <code>mandelbrot.cu</code>, <code>main.c</code>: zbiór Mandelbrota 2048×2048. Przykład został bez zmian.</li>
+      </ul>
+      <h3>Rozwiązanie i dlaczego</h3>
+      <ul>
+        <li>Piksele są niezależne i ciężkie obliczeniowo, więc idealne dla GPU. Funkcja piksela jest wspólna dla CPU i GPU (<code>__host__ __device__</code>).</li>
+        <li>Tryb hybrydowy: wspólny licznik wierszy (<code>omp atomic capture</code>). Wątek 0 obsługuje GPU i bierze po 128 wierszy, pozostałe liczą po 1 wierszu na CPU. Szybsze GPU samo dostaje więcej pracy.</li>
+        <li>Czasy: 1 wątek ~7600 ms, OpenMP ~500 ms, GPU ~50 ms, GPU + OpenMP ~45 ms (~170×). CPU dorzuca maks. ~10%, bo GPU jest ~10× szybsze. W hybrydzie 15 wątków, żeby sterownik GPU miał wolny rdzeń.</li>
+      </ul>
+    </section>
+  </div>
+  <p class="note">Sprawdzone na RTX 5080 z nvcc 12.8: wyniki z GPU zgadzają się z CPU, tablica w Lab 3 jest posortowana, test pierwszości daje poprawne odpowiedzi dla 2, 97, 10⁹+7, 10¹²−11 (pierwsze) oraz 1, 10¹², 2³²+1 (nie pierwsze). Laby 5–7 na Ryzen 7 9800X3D (16 wątków): wszystkie assercje przechodzą, tablice są posortowane, a obraz z GPU zgadza się z CPU poza &lt;0,01% pikseli (różnice zaokrągleń FMA, opisane w README lab7).</p>
+</div>
+<div class="band" style="padding-top:0">
+  <h2 class="sec">Diff kodu</h2>
+  <p class="lead">Przykład prowadzącego → moja wersja. Różnice w samych spacjach i tabulatorach są pominięte. Kliknij plik, żeby rozwinąć.</p>
+  <details class="diff"><summary><code>lab1/raw.cu</code><span class="st"><b class="pa">+36</b> <b class="mi">−30</b></span></summary><pre><span class="h">@@ -1,8 +1,9 @@</span>
+<span class=""> /*</span>
+<span class="d">-CUDA - prepare the histogram of N numbers in range of &lt;a;b&gt; where a and b should be integers</span>
+<span class="a">+CUDA - average of N random integers in range &lt;A;B&gt; - without shared memory</span>
+<span class=""> */</span>
+<span class=""> #include &lt;stdio.h&gt;</span>
+<span class=""> #include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;time.h&gt;</span>
+<span class=""> #include &lt;cuda_runtime.h&gt;</span>
+<span class=""> </span>
+<span class=""> __host__</span>
+<span class="h">@@ -11,10 +12,11 @@</span>
+<span class="">     exit(EXIT_FAILURE);        </span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="d">-__global__ void computeHistogram(int *data, int *histogram, int N) {</span>
+<span class="a">+// every thread adds its element straight to the global sum</span>
+<span class="a">+__global__ void computeSum(int *data, unsigned long long *sum, int N) {</span>
+<span class="">     int idx = blockIdx.x * blockDim.x + threadIdx.x;</span>
+<span class="">     if (idx &lt; N) {</span>
+<span class="d">-        atomicAdd(&amp;histogram[data[idx]], 1);</span>
+<span class="a">+        atomicAdd(sum, (unsigned long long)(long long)data[idx]);</span>
+<span class="">     }</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="h">@@ -33,15 +35,15 @@</span>
+<span class="">     int threadsinblock=1024;</span>
+<span class="">     int blocksingrid;</span>
+<span class=""> </span>
+<span class="d">-    int N;</span>
+<span class="d">-    int A=0;</span>
+<span class="d">-    int B=100;</span>
+<span class="a">+    int N, A, B;</span>
+<span class="">     </span>
+<span class="">    cudaEvent_t start, stop;</span>
+<span class="">     float milliseconds = 0;</span>
+<span class="a">+    cudaEvent_t kernelStart, kernelStop;</span>
+<span class="a">+    float kernelMilliseconds = 0;</span>
+<span class="">     </span>
+<span class="d">-    printf(&quot;Enter number of elements: \n&quot;);</span>
+<span class="d">-    scanf(&quot;%d&quot;, &amp;N);</span>
+<span class="a">+    printf(&quot;Enter number of elements, A and B: \n&quot;);</span>
+<span class="a">+    scanf(&quot;%d %d %d&quot;, &amp;N, &amp;A, &amp;B);</span>
+<span class=""> </span>
+<span class="">    int *randomNumbers = (int *)malloc(N * sizeof(int));</span>
+<span class="">     if (randomNumbers == NULL) {</span>
+<span class="h">@@ -51,33 +53,36 @@</span>
+<span class=""> </span>
+<span class="">    generateRandomNumbers(randomNumbers, N,A,B);</span>
+<span class=""> </span>
+<span class="d">-   blocksingrid = ceil((double)N/threadsinblock);</span>
+<span class="a">+   blocksingrid = (N + threadsinblock - 1) / threadsinblock;</span>
+<span class=""> </span>
+<span class="">    printf(&quot;The kernel will run with: %d blocks\n&quot;, blocksingrid);</span>
+<span class=""> </span>
+<span class="d">-   int *resultArrayHost, *resultArrayDevice, *randomNumbersDevice;</span>
+<span class="d">-</span>
+<span class="d">-   resultArrayHost = (int *)calloc((B-A), sizeof(int));</span>
+<span class="d">-</span>
+<span class="d">-   if (resultArrayHost == NULL) {</span>
+<span class="d">-        printf(&quot;Memory allocation failed.\n&quot;);</span>
+<span class="d">-        return 1;</span>
+<span class="d">-    }</span>
+<span class="a">+   int *randomNumbersDevice;</span>
+<span class="a">+   unsigned long long sumHost = 0, *sumDevice;</span>
+<span class=""> </span>
+<span class="">    cudaEventCreate(&amp;start);</span>
+<span class="">     cudaEventCreate(&amp;stop);</span>
+<span class="">     cudaEventRecord(start, 0);</span>
+<span class=""> </span>
+<span class="">    cudaMalloc((void **)&amp;randomNumbersDevice, N * sizeof(int));</span>
+<span class="d">-    cudaMalloc((void **)&amp;resultArrayDevice, (B-A+1) * sizeof(int));</span>
+<span class="a">+    cudaMalloc((void **)&amp;sumDevice, sizeof(unsigned long long));</span>
+<span class=""> </span>
+<span class="">     cudaMemcpy(randomNumbersDevice, randomNumbers, N * sizeof(int), cudaMemcpyHostToDevice);</span>
+<span class=""> </span>
+<span class="d">-    cudaMemset(resultArrayDevice, 0, (B-A+1) * sizeof(int));</span>
+<span class="a">+    cudaMemset(sumDevice, 0, sizeof(unsigned long long));</span>
+<span class=""> </span>
+<span class="d">-    computeHistogram&lt;&lt;&lt;blocksingrid, threadsinblock&gt;&gt;&gt;(randomNumbersDevice, resultArrayDevice, N);</span>
+<span class="a">+    // second measurement - kernel only, without memory copies</span>
+<span class="a">+    cudaEventCreate(&amp;kernelStart);</span>
+<span class="a">+    cudaEventCreate(&amp;kernelStop);</span>
+<span class="a">+    cudaEventRecord(kernelStart, 0);</span>
+<span class=""> </span>
+<span class="d">-    cudaMemcpy(resultArrayHost, resultArrayDevice, (B-A+1) * sizeof(int), cudaMemcpyDeviceToHost);</span>
+<span class="a">+    computeSum&lt;&lt;&lt;blocksingrid, threadsinblock&gt;&gt;&gt;(randomNumbersDevice, sumDevice, N);</span>
+<span class="a">+</span>
+<span class="a">+    cudaEventRecord(kernelStop, 0);</span>
+<span class="a">+    cudaEventSynchronize(kernelStop);</span>
+<span class="a">+    cudaEventElapsedTime(&amp;kernelMilliseconds, kernelStart, kernelStop);</span>
+<span class="a">+</span>
+<span class="a">+    cudaMemcpy(&amp;sumHost, sumDevice, sizeof(unsigned long long), cudaMemcpyDeviceToHost);</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class="">     cudaEventRecord(stop, 0);</span>
+<span class="h">@@ -87,21 +92,22 @@</span>
+<span class="">     cudaEventElapsedTime(&amp;milliseconds, start, stop);</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class="d">-    printf(&quot;Histogram:\n&quot;);</span>
+<span class="d">-    int assertion = 0;</span>
+<span class="d">-    for (int i = 0; i &lt;= B-A; i++) {</span>
+<span class="d">-        printf(&quot;%d occures %d\n&quot;, i, resultArrayHost[i]);</span>
+<span class="d">-        assertion += resultArrayHost[i];</span>
+<span class="a">+    // check on CPU</span>
+<span class="a">+    long long sumCpu = 0;</span>
+<span class="a">+    for (int i = 0; i &lt; N; i++) {</span>
+<span class="a">+        sumCpu += randomNumbers[i];</span>
+<span class="">     }</span>
+<span class="d">-    printf(&quot;Total numbers=%d \n&quot;,assertion);</span>
+<span class="a">+</span>
+<span class="a">+    printf(&quot;GPU average = %f\n&quot;, (double)(long long)sumHost / N);</span>
+<span class="a">+    printf(&quot;CPU average = %f\n&quot;, (double)sumCpu / N);</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class="d">-   printf(&quot;Kernel execution time: %.3f ms\n&quot;, milliseconds);</span>
+<span class="a">+   printf(&quot;Kernel time: %.3f ms\n&quot;, kernelMilliseconds);</span>
+<span class="a">+    printf(&quot;Total time (with memory copies): %.3f ms\n&quot;, milliseconds);</span>
+<span class=""> </span>
+<span class="">     free(randomNumbers);</span>
+<span class="d">-    free(resultArrayHost);</span>
+<span class="">     cudaFree(randomNumbersDevice);</span>
+<span class="d">-    cudaFree(resultArrayDevice);</span>
+<span class="a">+    cudaFree(sumDevice);</span>
+<span class=""> </span>
+<span class="">     return 0;</span>
+<span class=""> </span></pre></details>
+  <details class="diff"><summary><code>lab1/shared.cu</code><span class="st"><b class="pa">+47</b> <b class="mi">−40</b></span></summary><pre><span class="h">@@ -1,8 +1,9 @@</span>
+<span class=""> /*</span>
+<span class="d">-CUDA - prepare the histogram of N numbers in range of &lt;a;b&gt; where a and b should be integers</span>
+<span class="a">+CUDA - average of N random integers in range &lt;A;B&gt; - with shared memory</span>
+<span class=""> */</span>
+<span class=""> #include &lt;stdio.h&gt;</span>
+<span class=""> #include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;time.h&gt;</span>
+<span class=""> #include &lt;cuda_runtime.h&gt;</span>
+<span class=""> </span>
+<span class=""> __host__</span>
+<span class="h">@@ -11,24 +12,26 @@</span>
+<span class="">     exit(EXIT_FAILURE);        </span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="d">-__global__ void computeHistogramSharedMemory(int *data, int *globalHistogram, int N, int A, int B) {</span>
+<span class="d">-    extern __shared__ int sharedHistogram[];</span>
+<span class="a">+// each block sums its part in shared memory, then only one atomicAdd per block goes to global memory</span>
+<span class="a">+__global__ void computeSumSharedMemory(int *data, unsigned long long *globalSum, int N) {</span>
+<span class="a">+    extern __shared__ long long partialSums[];</span>
+<span class=""> </span>
+<span class="">     int threadId = threadIdx.x;</span>
+<span class="d">-    if (threadId &lt; (B-A+1)) {</span>
+<span class="d">-        sharedHistogram[threadId] = 0;</span>
+<span class="d">-    }</span>
+<span class="d">-    __syncthreads();</span>
+<span class="d">-</span>
+<span class="">     int globalId = blockIdx.x * blockDim.x + threadId;</span>
+<span class=""> </span>
+<span class="d">-    if (globalId &lt; N) {</span>
+<span class="d">-        atomicAdd(&amp;sharedHistogram[data[globalId]], 1);</span>
+<span class="a">+    partialSums[threadId] = (globalId &lt; N) ? data[globalId] : 0;</span>
+<span class="a">+    __syncthreads();</span>
+<span class="a">+</span>
+<span class="a">+    // tree reduction: 1024 -&gt; 512 -&gt; ... -&gt; 1</span>
+<span class="a">+    for (int s = blockDim.x / 2; s &gt; 0; s /= 2) {</span>
+<span class="a">+        if (threadId &lt; s) {</span>
+<span class="a">+            partialSums[threadId] += partialSums[threadId + s];</span>
+<span class="">     }</span>
+<span class="">     __syncthreads();</span>
+<span class="a">+    }</span>
+<span class=""> </span>
+<span class="d">-    if (threadId &lt; (B-A+1)) {</span>
+<span class="d">-        atomicAdd(&amp;globalHistogram[threadId], sharedHistogram[threadId]);</span>
+<span class="a">+    if (threadId == 0) {</span>
+<span class="a">+        atomicAdd(globalSum, (unsigned long long)partialSums[0]);</span>
+<span class="">     }</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="h">@@ -47,14 +50,14 @@</span>
+<span class="">     int threadsinblock=1024;</span>
+<span class="">     int blocksingrid;</span>
+<span class=""> </span>
+<span class="d">-    int N;</span>
+<span class="d">-    int A = 0;</span>
+<span class="d">-    int B = 100;</span>
+<span class="a">+    int N, A, B;</span>
+<span class="">     cudaEvent_t start, stop;</span>
+<span class="">     float milliseconds = 0;</span>
+<span class="a">+    cudaEvent_t kernelStart, kernelStop;</span>
+<span class="a">+    float kernelMilliseconds = 0;</span>
+<span class=""> </span>
+<span class="d">-    printf(&quot;Enter number of elements: \n&quot;);</span>
+<span class="d">-    scanf(&quot;%d&quot;, &amp;N);</span>
+<span class="a">+    printf(&quot;Enter number of elements, A and B: \n&quot;);</span>
+<span class="a">+    scanf(&quot;%d %d %d&quot;, &amp;N, &amp;A, &amp;B);</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class="">    int *randomNumbers = (int *)malloc(N * sizeof(int));</span>
+<span class="h">@@ -65,35 +68,38 @@</span>
+<span class=""> </span>
+<span class="">    generateRandomNumbers(randomNumbers, N,A,B);</span>
+<span class=""> </span>
+<span class="d">-   blocksingrid = ceil((double)N/threadsinblock);</span>
+<span class="a">+   blocksingrid = (N + threadsinblock - 1) / threadsinblock;</span>
+<span class=""> </span>
+<span class="">    printf(&quot;The kernel will run with: %d blocks\n&quot;, blocksingrid);</span>
+<span class=""> </span>
+<span class="d">-   int *resultArrayHost, *resultArrayDevice, *randomNumbersDevice;</span>
+<span class="d">-</span>
+<span class="d">-   resultArrayHost = (int *)calloc((B-A), sizeof(int));</span>
+<span class="d">-</span>
+<span class="d">-   if (resultArrayHost == NULL) {</span>
+<span class="d">-        printf(&quot;Memory allocation failed.\n&quot;);</span>
+<span class="d">-        return 1;</span>
+<span class="d">-    }</span>
+<span class="a">+   int *randomNumbersDevice;</span>
+<span class="a">+   unsigned long long sumHost = 0, *sumDevice;</span>
+<span class=""> </span>
+<span class="">     cudaEventCreate(&amp;start);</span>
+<span class="">     cudaEventCreate(&amp;stop);</span>
+<span class="">     cudaEventRecord(start, 0);</span>
+<span class=""> </span>
+<span class="">    cudaMalloc((void **)&amp;randomNumbersDevice, N * sizeof(int));</span>
+<span class="d">-    cudaMalloc((void **)&amp;resultArrayDevice, (B-A+1) * sizeof(int));</span>
+<span class="a">+    cudaMalloc((void **)&amp;sumDevice, sizeof(unsigned long long));</span>
+<span class=""> </span>
+<span class="">     cudaMemcpy(randomNumbersDevice, randomNumbers, N * sizeof(int), cudaMemcpyHostToDevice);</span>
+<span class=""> </span>
+<span class="d">-    cudaMemset(resultArrayDevice, 0, (B-A+1) * sizeof(int));</span>
+<span class="a">+    cudaMemset(sumDevice, 0, sizeof(unsigned long long));</span>
+<span class="a">+</span>
+<span class="a">+    int sharedMemorySize = threadsinblock * sizeof(long long);</span>
+<span class=""> </span>
+<span class="d">-    int sharedMemorySize = (B-A+1)* sizeof(int);</span>
+<span class="a">+    // second measurement - kernel only, without memory copies</span>
+<span class="a">+    cudaEventCreate(&amp;kernelStart);</span>
+<span class="a">+    cudaEventCreate(&amp;kernelStop);</span>
+<span class="a">+    cudaEventRecord(kernelStart, 0);</span>
+<span class=""> </span>
+<span class="d">-    computeHistogramSharedMemory&lt;&lt;&lt;blocksingrid, threadsinblock, sharedMemorySize&gt;&gt;&gt;(randomNumbersDevice, resultArrayDevice, N, A, B);</span>
+<span class="a">+    computeSumSharedMemory&lt;&lt;&lt;blocksingrid, threadsinblock, sharedMemorySize&gt;&gt;&gt;(randomNumbersDevice, sumDevice, N);</span>
+<span class=""> </span>
+<span class="d">-    cudaMemcpy(resultArrayHost, resultArrayDevice, (B-A+1) * sizeof(int), cudaMemcpyDeviceToHost);</span>
+<span class="a">+    cudaEventRecord(kernelStop, 0);</span>
+<span class="a">+    cudaEventSynchronize(kernelStop);</span>
+<span class="a">+    cudaEventElapsedTime(&amp;kernelMilliseconds, kernelStart, kernelStop);</span>
+<span class="a">+</span>
+<span class="a">+    cudaMemcpy(&amp;sumHost, sumDevice, sizeof(unsigned long long), cudaMemcpyDeviceToHost);</span>
+<span class=""> </span>
+<span class="">     cudaEventRecord(stop, 0);</span>
+<span class=""> </span>
+<span class="h">@@ -101,21 +107,22 @@</span>
+<span class=""> </span>
+<span class="">     cudaEventElapsedTime(&amp;milliseconds, start, stop);</span>
+<span class=""> </span>
+<span class="d">-    printf(&quot;Histogram:\n&quot;);</span>
+<span class="d">-    int assertion = 0;</span>
+<span class="d">-    for (int i = 0; i &lt;= B-A; i++) {</span>
+<span class="d">-        printf(&quot;%d occures %d\n&quot;, i, resultArrayHost[i]);</span>
+<span class="d">-        assertion += resultArrayHost[i];</span>
+<span class="a">+    // check on CPU</span>
+<span class="a">+    long long sumCpu = 0;</span>
+<span class="a">+    for (int i = 0; i &lt; N; i++) {</span>
+<span class="a">+        sumCpu += randomNumbers[i];</span>
+<span class="">     }</span>
+<span class="d">-    printf(&quot;Total numbers=%d \n&quot;,assertion);</span>
+<span class="a">+</span>
+<span class="a">+    printf(&quot;GPU average = %f\n&quot;, (double)(long long)sumHost / N);</span>
+<span class="a">+    printf(&quot;CPU average = %f\n&quot;, (double)sumCpu / N);</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class="d">-    printf(&quot;Kernel execution time: %.3f ms\n&quot;, milliseconds);</span>
+<span class="a">+    printf(&quot;Kernel time: %.3f ms\n&quot;, kernelMilliseconds);</span>
+<span class="a">+    printf(&quot;Total time (with memory copies): %.3f ms\n&quot;, milliseconds);</span>
+<span class="">     </span>
+<span class="">     free(randomNumbers);</span>
+<span class="d">-    free(resultArrayHost);</span>
+<span class="">     cudaFree(randomNumbersDevice);</span>
+<span class="d">-    cudaFree(resultArrayDevice);</span>
+<span class="a">+    cudaFree(sumDevice);</span>
+<span class=""> </span>
+<span class="">     return 0;</span>
+<span class=""> </span></pre></details>
+  <details class="diff"><summary><code>lab2/default.cu</code><span class="st"><b class="pa">+24</b> <b class="mi">−37</b></span></summary><pre><span class="h">@@ -1,11 +1,12 @@</span>
+<span class=""> /*</span>
+<span class="d">-CUDA - generation of array of N elements and calculates even and odd numbers occurence - no streams</span>
+<span class="a">+CUDA - generation of array of N elements and calculates histogram of numbers &lt;0;MAX&gt; - no streams</span>
+<span class=""> */</span>
+<span class=""> #include &lt;stdio.h&gt;</span>
+<span class=""> #include &lt;stdlib.h&gt;</span>
+<span class=""> #include &lt;cuda_runtime.h&gt;</span>
+<span class=""> </span>
+<span class=""> #define DEBUG 0</span>
+<span class="a">+#define MAX 100</span>
+<span class=""> __host__</span>
+<span class=""> void errorexit(const char *s) {</span>
+<span class="">        printf(&quot;\n%s\n&quot;,s); </span>
+<span class="h">@@ -16,19 +17,15 @@</span>
+<span class=""> void generate(int *matrix, int matrixSize) {</span>
+<span class="">    srand(time(NULL));</span>
+<span class="">    for(int i=0; i&lt;matrixSize; i++) {</span>
+<span class="d">-       matrix[i] = rand()%1000;</span>
+<span class="a">+       matrix[i] = rand()%(MAX+1);</span>
+<span class="">    }</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class=""> __global__ </span>
+<span class="d">-void calculation(int *matrix, int *even, int *odd, int matrixSize) {</span>
+<span class="a">+void calculation(int *matrix, int *histogram, int matrixSize) {</span>
+<span class="">        int my_index=blockIdx.x*blockDim.x+threadIdx.x;</span>
+<span class="">        if(my_index &lt; matrixSize) {</span>
+<span class="d">-           if(matrix[my_index] % 2) {</span>
+<span class="d">-               atomicAdd(odd, 1);</span>
+<span class="d">-           } else {</span>
+<span class="d">-               atomicAdd(even, 1);</span>
+<span class="d">-           }</span>
+<span class="a">+           atomicAdd(&amp;histogram[matrix[my_index]], 1);</span>
+<span class="">        } </span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="h">@@ -51,33 +48,26 @@</span>
+<span class="">        printf(&quot;\n&quot;);</span>
+<span class="">    }</span>
+<span class=""> </span>
+<span class="d">-   //allocate memory for odd and even numbers counters - host</span>
+<span class="d">-   int *hEven=(int*)malloc(sizeof(int));</span>
+<span class="d">-   int *hOdd=(int*)malloc(sizeof(int));</span>
+<span class="d">-</span>
+<span class="d">-   //allocate memory for odd and even numbers counters and array - device</span>
+<span class="d">-   int *dEven=NULL;</span>
+<span class="d">-   int *dOdd=NULL;</span>
+<span class="a">+   //allocate memory for histogram - host</span>
+<span class="a">+   int histogramSize=(MAX+1)*sizeof(int);</span>
+<span class="a">+   int *hHistogram=(int*)malloc(histogramSize);</span>
+<span class="a">+</span>
+<span class="a">+   //allocate memory for histogram and array - device</span>
+<span class="a">+   int *dHistogram=NULL;</span>
+<span class="">    int *dMatrix=NULL;</span>
+<span class=""> </span>
+<span class="">    cudaEventCreate(&amp;start);</span>
+<span class="">     cudaEventCreate(&amp;stop);</span>
+<span class="">     cudaEventRecord(start, 0);</span>
+<span class=""> </span>
+<span class="d">-   if (cudaSuccess!=cudaMalloc((void **)&amp;dEven,sizeof(int)))</span>
+<span class="d">-           errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class="d">-</span>
+<span class="d">-   if (cudaSuccess!=cudaMalloc((void **)&amp;dOdd,sizeof(int)))</span>
+<span class="a">+   if (cudaSuccess!=cudaMalloc((void **)&amp;dHistogram,histogramSize))</span>
+<span class="">            errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class="">    </span>
+<span class="">    if (cudaSuccess!=cudaMalloc((void **)&amp;dMatrix,matrixSize*sizeof(int)))</span>
+<span class="">            errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class=""> </span>
+<span class="d">-   //initialize allocated counters with 0</span>
+<span class="d">-   if (cudaSuccess!=cudaMemset(dEven,0, sizeof(int)))</span>
+<span class="d">-           errorexit(&quot;Error initializing memory on the GPU&quot;);</span>
+<span class="d">-</span>
+<span class="d">-   if(cudaSuccess!=cudaMemset(dOdd,0, sizeof(int)))</span>
+<span class="a">+   //initialize histogram with 0</span>
+<span class="a">+   if (cudaSuccess!=cudaMemset(dHistogram,0, histogramSize))</span>
+<span class="">            errorexit(&quot;Error initializing memory on the GPU&quot;);</span>
+<span class=""> </span>
+<span class="">    //copy array to device</span>
+<span class="h">@@ -88,13 +78,10 @@</span>
+<span class="">    int blocksingrid=1+((matrixSize-1)/threadsinblock); </span>
+<span class=""> </span>
+<span class="">    //run kernel on GPU </span>
+<span class="d">-   calculation&lt;&lt;&lt;blocksingrid, threadsinblock&gt;&gt;&gt;(dMatrix, dEven, dOdd, matrixSize);</span>
+<span class="a">+   calculation&lt;&lt;&lt;blocksingrid, threadsinblock&gt;&gt;&gt;(dMatrix, dHistogram, matrixSize);</span>
+<span class=""> </span>
+<span class="">    //copy results from GPU</span>
+<span class="d">-   if (cudaSuccess!=cudaMemcpy(hEven, dEven, sizeof(int),cudaMemcpyDeviceToHost))</span>
+<span class="d">-        errorexit(&quot;Error copying results&quot;);</span>
+<span class="d">-</span>
+<span class="d">-   if (cudaSuccess!=cudaMemcpy(hOdd, dOdd, sizeof(int),cudaMemcpyDeviceToHost))</span>
+<span class="a">+   if (cudaSuccess!=cudaMemcpy(hHistogram, dHistogram, histogramSize,cudaMemcpyDeviceToHost))</span>
+<span class="">         errorexit(&quot;Error copying results&quot;);</span>
+<span class=""> </span>
+<span class="">    cudaEventRecord(stop, 0);</span>
+<span class="h">@@ -105,18 +92,18 @@</span>
+<span class="">     // Calculate elapsed time</span>
+<span class="">     cudaEventElapsedTime(&amp;milliseconds, start, stop);</span>
+<span class=""> </span>
+<span class="d">-   printf(&quot;Found %d even numbers \n&quot;, *hEven);</span>
+<span class="d">-   printf(&quot;Found %d odd numbers \n&quot;, *hOdd);</span>
+<span class="d">-   printf(&quot;Found %d total numbers \n&quot;, *hEven + *hOdd);</span>
+<span class="a">+   int total=0;</span>
+<span class="a">+   for(int i=0; i&lt;=MAX; i++) {</span>
+<span class="a">+       printf(&quot;%d occurs %d times\n&quot;, i, hHistogram[i]);</span>
+<span class="a">+       total+=hHistogram[i];</span>
+<span class="a">+   }</span>
+<span class="a">+   printf(&quot;Found %d total numbers \n&quot;, total);</span>
+<span class="">    printf(&quot;Kernel execution time: %.3f ms\n&quot;, milliseconds);</span>
+<span class="">    //Free memory</span>
+<span class="d">-   free(hOdd);</span>
+<span class="d">-   free(hEven);</span>
+<span class="a">+   free(hHistogram);</span>
+<span class="">    free(hMatrix);</span>
+<span class="">        </span>
+<span class="d">-   if (cudaSuccess!=cudaFree(dEven))</span>
+<span class="d">-       errorexit(&quot;Error when deallocating space on the GPU&quot;);</span>
+<span class="d">-   if (cudaSuccess!=cudaFree(dOdd))</span>
+<span class="a">+   if (cudaSuccess!=cudaFree(dHistogram))</span>
+<span class="">        errorexit(&quot;Error when deallocating space on the GPU&quot;);</span>
+<span class="">    if (cudaSuccess!=cudaFree(dMatrix))</span>
+<span class="">        errorexit(&quot;Error when deallocating space on the GPU&quot;);</span></pre></details>
+  <details class="diff"><summary><code>lab2/streams.cu</code><span class="st"><b class="pa">+24</b> <b class="mi">−37</b></span></summary><pre><span class="h">@@ -1,11 +1,12 @@</span>
+<span class=""> /*</span>
+<span class="d">-CUDA - generation of array of N elements and calculates even and odd numbers occurence - with streams</span>
+<span class="a">+CUDA - generation of array of N elements and calculates histogram of numbers &lt;0;MAX&gt; - with streams</span>
+<span class=""> */</span>
+<span class=""> #include &lt;stdio.h&gt;</span>
+<span class=""> #include &lt;stdlib.h&gt;</span>
+<span class=""> #include &lt;cuda_runtime.h&gt;</span>
+<span class=""> </span>
+<span class=""> #define DEBUG 0</span>
+<span class="a">+#define MAX 100</span>
+<span class=""> __host__</span>
+<span class=""> void errorexit(const char *s) {</span>
+<span class="">     printf(&quot;\n%s\n&quot;,s); </span>
+<span class="h">@@ -16,20 +17,16 @@</span>
+<span class=""> void generate(int *matrix, int matrixSize) {</span>
+<span class="">   srand(time(NULL));</span>
+<span class="">   for(int i=0; i&lt;matrixSize; i++) {</span>
+<span class="d">-    matrix[i] = rand()%1000;</span>
+<span class="a">+    matrix[i] = rand()%(MAX+1);</span>
+<span class="">   }</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class=""> __global__ </span>
+<span class="d">-void calculation(int *matrix, int *even, int *odd, int matrixSize, int startIdx, int endIdx) {</span>
+<span class="a">+void calculation(int *matrix, int *histogram, int matrixSize, int startIdx, int endIdx) {</span>
+<span class="">     int my_index=blockIdx.x*blockDim.x+threadIdx.x+startIdx;</span>
+<span class=""> </span>
+<span class="">     if(my_index &lt; endIdx) {</span>
+<span class="d">-      if(matrix[my_index] % 2) {</span>
+<span class="d">-        atomicAdd(odd, 1);</span>
+<span class="d">-      } else {</span>
+<span class="d">-        atomicAdd(even, 1);</span>
+<span class="d">-      }</span>
+<span class="a">+      atomicAdd(&amp;histogram[matrix[my_index]], 1);</span>
+<span class="">     } </span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="h">@@ -41,7 +38,7 @@</span>
+<span class="">   float milliseconds = 0;</span>
+<span class="">   //define array size and allocate memory on host</span>
+<span class="">   int matrixSize=10000000;</span>
+<span class="d">-  int *hMatrix=(int*)malloc(matrixSize*sizeof(int));</span>
+<span class="a">+  int *hMatrix=NULL;</span>
+<span class=""> </span>
+<span class="">   //get number of chunks to operate per stream</span>
+<span class="">   int chunkSize = matrixSize/numberOfStreams;</span>
+<span class="h">@@ -52,9 +49,9 @@</span>
+<span class="">   //define kernel size per stream</span>
+<span class="">   int threadsinblock=1024;</span>
+<span class="">   </span>
+<span class="d">-  //allocate memory for odd and even numbers counters - host</span>
+<span class="d">-  int *hEven=(int*)malloc(sizeof(int));</span>
+<span class="d">-  int *hOdd=(int*)malloc(sizeof(int));</span>
+<span class="a">+  //allocate memory for histogram - host</span>
+<span class="a">+  int histogramSize=(MAX+1)*sizeof(int);</span>
+<span class="a">+  int *hHistogram=(int*)malloc(histogramSize);</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class="">   //create streams</span>
+<span class="h">@@ -64,9 +61,8 @@</span>
+<span class="">            errorexit(&quot;Error creating stream&quot;);</span>
+<span class="">     }</span>
+<span class=""> </span>
+<span class="d">-  //allocate memory for odd and even numbers counters and array on device and for array on host with cudaMallocHost</span>
+<span class="d">-  int *dEven=NULL;</span>
+<span class="d">-  int *dOdd=NULL;</span>
+<span class="a">+  //allocate memory for histogram and array on device and for array on host with cudaMallocHost</span>
+<span class="a">+  int *dHistogram=NULL;</span>
+<span class="">   int *dMatrix=NULL;</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class="h">@@ -89,20 +85,14 @@</span>
+<span class="">   cudaEventCreate(&amp;stop);</span>
+<span class="">   cudaEventRecord(start, 0);</span>
+<span class=""> </span>
+<span class="d">-  if (cudaSuccess!=cudaMalloc((void **)&amp;dEven,sizeof(int)))</span>
+<span class="d">-      errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class="d">-</span>
+<span class="d">-  if (cudaSuccess!=cudaMalloc((void **)&amp;dOdd,sizeof(int)))</span>
+<span class="a">+  if (cudaSuccess!=cudaMalloc((void **)&amp;dHistogram,histogramSize))</span>
+<span class="">       errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class="">   </span>
+<span class="">   if (cudaSuccess!=cudaMalloc((void **)&amp;dMatrix,matrixSize*sizeof(int)))</span>
+<span class="">       errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class=""> </span>
+<span class="d">-  //initialize allocated counters with 0</span>
+<span class="d">-  if (cudaSuccess!=cudaMemset(dEven,0, sizeof(int)))</span>
+<span class="d">-      errorexit(&quot;Error initializing memory on the GPU&quot;);</span>
+<span class="d">-</span>
+<span class="d">-  if(cudaSuccess!=cudaMemset(dOdd,0, sizeof(int)))</span>
+<span class="a">+  //initialize histogram with 0</span>
+<span class="a">+  if (cudaSuccess!=cudaMemset(dHistogram,0, histogramSize))</span>
+<span class="">       errorexit(&quot;Error initializing memory on the GPU&quot;);</span>
+<span class=""> </span>
+<span class="">   int offset = 0;</span>
+<span class="h">@@ -114,7 +104,7 @@</span>
+<span class="">     int startIdx = offset;</span>
+<span class="">     int endIdx = startIdx + streamChunk;</span>
+<span class="">     cudaMemcpyAsync(&amp;dMatrix[offset],&amp;hMatrix[offset],streamChunk*sizeof(int),cudaMemcpyHostToDevice, streams[i]);      </span>
+<span class="d">-    calculation&lt;&lt;&lt;blocksingrid, threadsinblock, 0, streams[i]&gt;&gt;&gt;(dMatrix, dEven, dOdd, matrixSize, startIdx, endIdx);</span>
+<span class="a">+    calculation&lt;&lt;&lt;blocksingrid, threadsinblock, 0, streams[i]&gt;&gt;&gt;(dMatrix, dHistogram, matrixSize, startIdx, endIdx);</span>
+<span class=""> </span>
+<span class="">     offset += streamChunk;</span>
+<span class="">   }</span>
+<span class="h">@@ -122,10 +112,7 @@</span>
+<span class="">   cudaDeviceSynchronize();</span>
+<span class=""> </span>
+<span class="">   //copy results from GPU</span>
+<span class="d">-  if (cudaSuccess!=cudaMemcpy(hEven, dEven, sizeof(int),cudaMemcpyDeviceToHost))</span>
+<span class="d">-     errorexit(&quot;Error copying results&quot;);</span>
+<span class="d">-</span>
+<span class="d">-  if (cudaSuccess!=cudaMemcpy(hOdd, dOdd, sizeof(int),cudaMemcpyDeviceToHost))</span>
+<span class="a">+  if (cudaSuccess!=cudaMemcpy(hHistogram, dHistogram, histogramSize,cudaMemcpyDeviceToHost))</span>
+<span class="">      errorexit(&quot;Error copying results&quot;);</span>
+<span class="">   </span>
+<span class="">     cudaEventRecord(stop, 0);</span>
+<span class="h">@@ -136,9 +123,12 @@</span>
+<span class="">     // Calculate elapsed time</span>
+<span class="">     cudaEventElapsedTime(&amp;milliseconds, start, stop);</span>
+<span class=""> </span>
+<span class="d">-    printf(&quot;Found %d even numbers \n&quot;, *hEven);</span>
+<span class="d">-    printf(&quot;Found %d odd numbers \n&quot;, *hOdd);</span>
+<span class="d">-    printf(&quot;Found %d total numbers \n&quot;, *hEven + *hOdd);</span>
+<span class="a">+    int total=0;</span>
+<span class="a">+    for(int i=0; i&lt;=MAX; i++) {</span>
+<span class="a">+      printf(&quot;%d occurs %d times\n&quot;, i, hHistogram[i]);</span>
+<span class="a">+      total+=hHistogram[i];</span>
+<span class="a">+    }</span>
+<span class="a">+    printf(&quot;Found %d total numbers \n&quot;, total);</span>
+<span class="">     printf(&quot;Kernel execution time: %.3f ms\n&quot;, milliseconds);</span>
+<span class="">   </span>
+<span class="">   //Free memory and destroy streams</span>
+<span class="h">@@ -147,14 +137,11 @@</span>
+<span class="">          errorexit(&quot;Error creating stream&quot;);</span>
+<span class="">     }</span>
+<span class=""> </span>
+<span class="d">-  free(hOdd);</span>
+<span class="d">-  free(hEven);</span>
+<span class="a">+  free(hHistogram);</span>
+<span class="">   </span>
+<span class="">   if (cudaSuccess!=cudaFreeHost(hMatrix))</span>
+<span class="">      errorexit(&quot;Error when deallocating space on the CPU&quot;);</span>
+<span class="d">-  if (cudaSuccess!=cudaFree(dEven))</span>
+<span class="d">-    errorexit(&quot;Error when deallocating space on the GPU&quot;);</span>
+<span class="d">-  if (cudaSuccess!=cudaFree(dOdd))</span>
+<span class="a">+  if (cudaSuccess!=cudaFree(dHistogram))</span>
+<span class="">     errorexit(&quot;Error when deallocating space on the GPU&quot;);</span>
+<span class="">   if (cudaSuccess!=cudaFree(dMatrix))</span>
+<span class="">     errorexit(&quot;Error when deallocating space on the GPU&quot;);</span></pre></details>
+  <details class="diff"><summary><code>lab3/quicksort.cu</code><span class="st"><b class="pa">+130</b> <b class="mi">−0</b> <i>nowy plik</i></span></summary><pre><span class="a">+/*</span>
+<span class="a">+CUDA - quick sort with dynamic parallelism</span>
+<span class="a">+Compile: nvcc -rdc=true quicksort.cu -o quicksort</span>
+<span class="a">+*/</span>
+<span class="a">+#include &lt;stdio.h&gt;</span>
+<span class="a">+#include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;time.h&gt;</span>
+<span class="a">+#include &lt;cuda_runtime.h&gt;</span>
+<span class="a">+</span>
+<span class="a">+#define N 100000</span>
+<span class="a">+#define MAX_DEPTH 16       // deeper than this -&gt; no more child kernels</span>
+<span class="a">+#define SMALL_SIZE 32      // small parts are sorted with insertion sort</span>
+<span class="a">+</span>
+<span class="a">+__host__</span>
+<span class="a">+void errorexit(const char *s) {</span>
+<span class="a">+    printf(&quot;\n%s\n&quot;,s);</span>
+<span class="a">+    exit(EXIT_FAILURE);</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+__device__</span>
+<span class="a">+void swap(int *a, int *b) {</span>
+<span class="a">+    int tmp = *a;</span>
+<span class="a">+    *a = *b;</span>
+<span class="a">+    *b = tmp;</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+__device__</span>
+<span class="a">+void insertionSort(int *data, int left, int right) {</span>
+<span class="a">+    for (int i = left + 1; i &lt;= right; i++) {</span>
+<span class="a">+        int value = data[i];</span>
+<span class="a">+        int j = i - 1;</span>
+<span class="a">+        while (j &gt;= left &amp;&amp; data[j] &gt; value) {</span>
+<span class="a">+            data[j + 1] = data[j];</span>
+<span class="a">+            j--;</span>
+<span class="a">+        }</span>
+<span class="a">+        data[j + 1] = value;</span>
+<span class="a">+    }</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+// sorts data[left..right]</span>
+<span class="a">+__global__</span>
+<span class="a">+void quickSort(int *data, int left, int right, int depth) {</span>
+<span class="a">+    if (depth &gt;= MAX_DEPTH || right - left &lt; SMALL_SIZE) {</span>
+<span class="a">+        insertionSort(data, left, right);</span>
+<span class="a">+        return;</span>
+<span class="a">+    }</span>
+<span class="a">+</span>
+<span class="a">+    // partition - middle element as pivot, moved to the end</span>
+<span class="a">+    int middle = (left + right) / 2;</span>
+<span class="a">+    swap(&amp;data[middle], &amp;data[right]);</span>
+<span class="a">+    int pivot = data[right];</span>
+<span class="a">+</span>
+<span class="a">+    int i = left;</span>
+<span class="a">+    for (int j = left; j &lt; right; j++) {</span>
+<span class="a">+        if (data[j] &lt; pivot) {</span>
+<span class="a">+            swap(&amp;data[i], &amp;data[j]);</span>
+<span class="a">+            i++;</span>
+<span class="a">+        }</span>
+<span class="a">+    }</span>
+<span class="a">+    swap(&amp;data[i], &amp;data[right]);</span>
+<span class="a">+</span>
+<span class="a">+    // both halves are sorted by child kernels, each in its own stream so they can run at the same time</span>
+<span class="a">+    cudaStream_t s1, s2;</span>
+<span class="a">+</span>
+<span class="a">+    cudaStreamCreateWithFlags(&amp;s1, cudaStreamNonBlocking);</span>
+<span class="a">+    quickSort&lt;&lt;&lt;1, 1, 0, s1&gt;&gt;&gt;(data, left, i - 1, depth + 1);</span>
+<span class="a">+    cudaStreamDestroy(s1);</span>
+<span class="a">+</span>
+<span class="a">+    cudaStreamCreateWithFlags(&amp;s2, cudaStreamNonBlocking);</span>
+<span class="a">+    quickSort&lt;&lt;&lt;1, 1, 0, s2&gt;&gt;&gt;(data, i + 1, right, depth + 1);</span>
+<span class="a">+    cudaStreamDestroy(s2);</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+int main(int argc, char **argv) {</span>
+<span class="a">+    cudaEvent_t start, stop;</span>
+<span class="a">+    float milliseconds = 0;</span>
+<span class="a">+</span>
+<span class="a">+    int *hData = (int *)malloc(N * sizeof(int));</span>
+<span class="a">+    if (!hData) errorexit(&quot;Error allocating memory on the host&quot;);</span>
+<span class="a">+</span>
+<span class="a">+    srand(time(NULL));</span>
+<span class="a">+    for (int i = 0; i &lt; N; i++) {</span>
+<span class="a">+        hData[i] = rand() % 1000000;</span>
+<span class="a">+    }</span>
+<span class="a">+</span>
+<span class="a">+    // every kernel can launch 2 children, so allow enough pending launches</span>
+<span class="a">+    if (cudaSuccess != cudaDeviceSetLimit(cudaLimitDevRuntimePendingLaunchCount, 1 &lt;&lt; (MAX_DEPTH + 1)))</span>
+<span class="a">+        errorexit(&quot;Error setting pending launch limit&quot;);</span>
+<span class="a">+</span>
+<span class="a">+    int *dData = NULL;</span>
+<span class="a">+    if (cudaSuccess != cudaMalloc((void **)&amp;dData, N * sizeof(int)))</span>
+<span class="a">+        errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class="a">+</span>
+<span class="a">+    cudaEventCreate(&amp;start);</span>
+<span class="a">+    cudaEventCreate(&amp;stop);</span>
+<span class="a">+    cudaEventRecord(start, 0);</span>
+<span class="a">+</span>
+<span class="a">+    cudaMemcpy(dData, hData, N * sizeof(int), cudaMemcpyHostToDevice);</span>
+<span class="a">+</span>
+<span class="a">+    quickSort&lt;&lt;&lt;1, 1&gt;&gt;&gt;(dData, 0, N - 1, 0);</span>
+<span class="a">+    if (cudaSuccess != cudaGetLastError())</span>
+<span class="a">+        errorexit(&quot;Error during kernel launch&quot;);</span>
+<span class="a">+</span>
+<span class="a">+    // waits for the parent and all its children</span>
+<span class="a">+    cudaDeviceSynchronize();</span>
+<span class="a">+</span>
+<span class="a">+    cudaMemcpy(hData, dData, N * sizeof(int), cudaMemcpyDeviceToHost);</span>
+<span class="a">+</span>
+<span class="a">+    cudaEventRecord(stop, 0);</span>
+<span class="a">+    cudaEventSynchronize(stop);</span>
+<span class="a">+    cudaEventElapsedTime(&amp;milliseconds, start, stop);</span>
+<span class="a">+</span>
+<span class="a">+    // check result</span>
+<span class="a">+    int sorted = 1;</span>
+<span class="a">+    for (int i = 1; i &lt; N; i++) {</span>
+<span class="a">+        if (hData[i - 1] &gt; hData[i]) {</span>
+<span class="a">+            sorted = 0;</span>
+<span class="a">+            break;</span>
+<span class="a">+        }</span>
+<span class="a">+    }</span>
+<span class="a">+</span>
+<span class="a">+    printf(&quot;First 10 elements: &quot;);</span>
+<span class="a">+    for (int i = 0; i &lt; 10; i++) printf(&quot;%d &quot;, hData[i]);</span>
+<span class="a">+    printf(&quot;\nArray is %s\n&quot;, sorted ? &quot;sorted&quot; : &quot;NOT sorted&quot;);</span>
+<span class="a">+    printf(&quot;Kernel execution time: %.3f ms\n&quot;, milliseconds);</span>
+<span class="a">+</span>
+<span class="a">+    free(hData);</span>
+<span class="a">+    cudaFree(dData);</span>
+<span class="a">+    return 0;</span>
+<span class="a">+}</span></pre></details>
+  <details class="diff"><summary><code>lab4/raw.cu</code><span class="st"><b class="pa">+32</b> <b class="mi">−26</b></span></summary><pre><span class="h">@@ -1,8 +1,10 @@</span>
+<span class=""> /*</span>
+<span class="d">-CUDA - generation and sum of arithmetic progression build of 10240000 elements a1=0 r=1 without  Unified Memory</span>
+<span class="a">+CUDA - check if number is prime, without Unified Memory</span>
+<span class="a">+every thread checks one divisor from range &lt;2;sqrt(number)&gt;</span>
+<span class=""> */</span>
+<span class=""> #include &lt;stdio.h&gt;</span>
+<span class=""> #include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;math.h&gt;</span>
+<span class=""> #include &lt;cuda_runtime.h&gt;</span>
+<span class=""> </span>
+<span class=""> __host__</span>
+<span class="h">@@ -11,53 +13,57 @@</span>
+<span class="">     exit(EXIT_FAILURE);   </span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="d">-//elements generation</span>
+<span class=""> __global__ </span>
+<span class="d">-void calculate(int *result) {</span>
+<span class="d">-    int my_index=blockIdx.x*blockDim.x+threadIdx.x;</span>
+<span class="d">-    result[my_index]=my_index;</span>
+<span class="a">+void checkPrime(long long number, long long limit, int *isPrime) {</span>
+<span class="a">+    long long divisor = (long long)blockIdx.x*blockDim.x + threadIdx.x + 2;</span>
+<span class="a">+    if (divisor &lt;= limit &amp;&amp; number % divisor == 0) {</span>
+<span class="a">+        *isPrime = 0;</span>
+<span class="a">+    }</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class=""> int main(int argc,char **argv) {</span>
+<span class=""> </span>
+<span class="d">-    long long result;</span>
+<span class="d">-    int threadsinblock=1024;</span>
+<span class="d">-    int blocksingrid=10000; </span>
+<span class="a">+    long long number;</span>
+<span class="a">+    printf(&quot;Enter number: \n&quot;);</span>
+<span class="a">+    scanf(&quot;%lld&quot;, &amp;number);</span>
+<span class="a">+</span>
+<span class="a">+    if (number &lt; 2) {</span>
+<span class="a">+        printf(&quot;\n%lld is not prime\n&quot;, number);</span>
+<span class="a">+        return 0;</span>
+<span class="a">+    }</span>
+<span class=""> </span>
+<span class="d">-    int size = threadsinblock*blocksingrid;</span>
+<span class="a">+    long long limit = (long long)sqrt((double)number);</span>
+<span class="a">+    int threadsinblock=1024;</span>
+<span class="a">+    int blocksingrid=limit/threadsinblock + 1;</span>
+<span class=""> </span>
+<span class="">     //memory allocation on host</span>
+<span class="d">-    int *hresults=(int*)malloc(size*sizeof(int));</span>
+<span class="d">-    if (!hresults) errorexit(&quot;Error allocating memory on the host&quot;);  </span>
+<span class="a">+    int hIsPrime = 1;</span>
+<span class=""> </span>
+<span class="d">-    int *dresults=NULL;</span>
+<span class="a">+    int *dIsPrime=NULL;</span>
+<span class=""> </span>
+<span class="d">-    //devie memory allocation (GPU)</span>
+<span class="d">-    if (cudaSuccess!=cudaMalloc((void **)&amp;dresults,size*sizeof(int)))</span>
+<span class="a">+    //device memory allocation (GPU)</span>
+<span class="a">+    if (cudaSuccess!=cudaMalloc((void **)&amp;dIsPrime,sizeof(int)))</span>
+<span class="">       errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class=""> </span>
+<span class="a">+    //copy initial value (1 = prime) to GPU</span>
+<span class="a">+    if (cudaSuccess!=cudaMemcpy(dIsPrime,&amp;hIsPrime,sizeof(int),cudaMemcpyHostToDevice))</span>
+<span class="a">+       errorexit(&quot;Error copying data to GPU&quot;);</span>
+<span class="a">+</span>
+<span class="">     //call to GPU - kernel execution </span>
+<span class="d">-    calculate&lt;&lt;&lt;blocksingrid,threadsinblock&gt;&gt;&gt;(dresults);</span>
+<span class="a">+    checkPrime&lt;&lt;&lt;blocksingrid,threadsinblock&gt;&gt;&gt;(number, limit, dIsPrime);</span>
+<span class=""> </span>
+<span class="">     if (cudaSuccess!=cudaGetLastError())</span>
+<span class="">       errorexit(&quot;Error during kernel launch&quot;);</span>
+<span class="">   </span>
+<span class="d">-    //getting results from GPU to host memory</span>
+<span class="d">-    if (cudaSuccess!=cudaMemcpy(hresults,dresults,size*sizeof(int),cudaMemcpyDeviceToHost))</span>
+<span class="a">+    //getting result from GPU to host memory</span>
+<span class="a">+    if (cudaSuccess!=cudaMemcpy(&amp;hIsPrime,dIsPrime,sizeof(int),cudaMemcpyDeviceToHost))</span>
+<span class="">        errorexit(&quot;Error copying results&quot;);</span>
+<span class=""> </span>
+<span class="d">-    //calculate sum of all elements</span>
+<span class="d">-    result=0;</span>
+<span class="d">-    for(int i=0;i&lt;size;i++) {</span>
+<span class="d">-      result = result + hresults[i];</span>
+<span class="d">-    }</span>
+<span class="d">-</span>
+<span class="d">-    printf(&quot;\nSum of all elements is %lld\n&quot;,result);</span>
+<span class="a">+    printf(&quot;\n%lld is %s\n&quot;, number, hIsPrime ? &quot;prime&quot; : &quot;not prime&quot;);</span>
+<span class=""> </span>
+<span class="">     //free memory</span>
+<span class="d">-    free(hresults);</span>
+<span class="d">-    if (cudaSuccess!=cudaFree(dresults))</span>
+<span class="a">+    if (cudaSuccess!=cudaFree(dIsPrime))</span>
+<span class="">       errorexit(&quot;Error when deallocating space on the GPU&quot;);</span>
+<span class=""> </span>
+<span class=""> }</span></pre></details>
+  <details class="diff"><summary><code>lab4/unified.cu</code><span class="st"><b class="pa">+27</b> <b class="mi">−20</b></span></summary><pre><span class="h">@@ -1,8 +1,10 @@</span>
+<span class=""> /*</span>
+<span class="d">-CUDA - generation and sum of arithmetic progression build of 10240000 elements a1=0 r=1 with Unified Memory</span>
+<span class="a">+CUDA - check if number is prime, with Unified Memory</span>
+<span class="a">+every thread checks one divisor from range &lt;2;sqrt(number)&gt;</span>
+<span class=""> */</span>
+<span class=""> #include &lt;stdio.h&gt;</span>
+<span class=""> #include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;math.h&gt;</span>
+<span class=""> #include &lt;cuda_runtime.h&gt;</span>
+<span class=""> </span>
+<span class=""> __host__</span>
+<span class="h">@@ -11,30 +13,41 @@</span>
+<span class="">     exit(EXIT_FAILURE);        </span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="d">-//elements generation</span>
+<span class=""> __global__ </span>
+<span class="d">-void calculate(int *result) {</span>
+<span class="d">-    int my_index=blockIdx.x*blockDim.x+threadIdx.x;</span>
+<span class="d">-    result[my_index]=my_index;</span>
+<span class="a">+void checkPrime(long long number, long long limit, int *isPrime) {</span>
+<span class="a">+    long long divisor = (long long)blockIdx.x*blockDim.x + threadIdx.x + 2;</span>
+<span class="a">+    if (divisor &lt;= limit &amp;&amp; number % divisor == 0) {</span>
+<span class="a">+        *isPrime = 0;</span>
+<span class="a">+    }</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class=""> </span>
+<span class=""> int main(int argc,char **argv) {</span>
+<span class=""> </span>
+<span class="d">-    long long result;</span>
+<span class="d">-    int threadsinblock=1024;</span>
+<span class="d">-    int blocksingrid=10000;    </span>
+<span class="a">+    long long number;</span>
+<span class="a">+    printf(&quot;Enter number: \n&quot;);</span>
+<span class="a">+    scanf(&quot;%lld&quot;, &amp;number);</span>
+<span class="a">+</span>
+<span class="a">+    if (number &lt; 2) {</span>
+<span class="a">+        printf(&quot;\n%lld is not prime\n&quot;, number);</span>
+<span class="a">+        return 0;</span>
+<span class="a">+    }</span>
+<span class=""> </span>
+<span class="d">-    int size = threadsinblock*blocksingrid;</span>
+<span class="a">+    long long limit = (long long)sqrt((double)number);</span>
+<span class="a">+    int threadsinblock=1024;</span>
+<span class="a">+    int blocksingrid=limit/threadsinblock + 1;</span>
+<span class=""> </span>
+<span class="d">-    int *results;</span>
+<span class="a">+    int *isPrime;</span>
+<span class=""> </span>
+<span class="">     //unified memory allocation - available for host and device</span>
+<span class="d">-    if (cudaSuccess!=cudaMallocManaged(&amp;results,size*sizeof(int)))</span>
+<span class="a">+    if (cudaSuccess!=cudaMallocManaged(&amp;isPrime,sizeof(int)))</span>
+<span class="">       errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class=""> </span>
+<span class="a">+    //no memcpy needed - host writes directly</span>
+<span class="a">+    *isPrime = 1;</span>
+<span class="a">+</span>
+<span class="">     //call to GPU - kernel execution </span>
+<span class="d">-    calculate&lt;&lt;&lt;blocksingrid,threadsinblock&gt;&gt;&gt;(results);</span>
+<span class="a">+    checkPrime&lt;&lt;&lt;blocksingrid,threadsinblock&gt;&gt;&gt;(number, limit, isPrime);</span>
+<span class=""> </span>
+<span class="">     if (cudaSuccess!=cudaGetLastError())</span>
+<span class="">       errorexit(&quot;Error during kernel launch&quot;);</span>
+<span class="h">@@ -42,16 +55,10 @@</span>
+<span class="">     //device synchronization to ensure that data in memory is ready</span>
+<span class="">     cudaDeviceSynchronize();</span>
+<span class=""> </span>
+<span class="d">-    //calculate sum of all elements</span>
+<span class="d">-    result=0;</span>
+<span class="d">-    for(int i=0;i&lt;size;i++) {</span>
+<span class="d">-      result = result + results[i];</span>
+<span class="d">-    }</span>
+<span class="d">-</span>
+<span class="d">-    printf(&quot;\nSum of all elements is  %lld\n&quot;,result);</span>
+<span class="a">+    printf(&quot;\n%lld is %s\n&quot;, number, *isPrime ? &quot;prime&quot; : &quot;not prime&quot;);</span>
+<span class=""> </span>
+<span class="">     //free memory</span>
+<span class="d">-    if (cudaSuccess!=cudaFree(results))</span>
+<span class="a">+    if (cudaSuccess!=cudaFree(isPrime))</span>
+<span class="">       errorexit(&quot;Error when deallocating space on the GPU&quot;);</span>
+<span class=""> </span>
+<span class=""> }</span></pre></details>
+  <details class="diff"><summary><code>lab5/histogram.c</code><span class="st"><b class="pa">+81</b> <b class="mi">−0</b> <i>nowy plik</i></span></summary><pre><span class="a">+/*</span>
+<span class="a">+OpenMP - histogram of N random numbers in range &lt;0;MAX&gt;</span>
+<span class="a">+Compile: gcc -fopenmp histogram.c -o histogram</span>
+<span class="a">+</span>
+<span class="a">+Synchronization: each thread counts into its own local histogram (no synchronization needed),</span>
+<span class="a">+then adds it to the global histogram inside &quot;omp critical&quot;.</span>
+<span class="a">+Why critical: it runs only once per thread (e.g. 16 times), not once per element (N times).</span>
+<span class="a">+atomic or lock on every element would mean N synchronizations and threads waiting on the same bins.</span>
+<span class="a">+*/</span>
+<span class="a">+#include &lt;stdio.h&gt;</span>
+<span class="a">+#include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;assert.h&gt;</span>
+<span class="a">+#include &lt;omp.h&gt;</span>
+<span class="a">+</span>
+<span class="a">+#define MAX 100</span>
+<span class="a">+</span>
+<span class="a">+int main(int argc, char **argv) {</span>
+<span class="a">+</span>
+<span class="a">+  int N = 100000000;</span>
+<span class="a">+  int *numbers = (int *)malloc(N * sizeof(int));</span>
+<span class="a">+  int histogram[MAX + 1] = {0};</span>
+<span class="a">+</span>
+<span class="a">+  if (!numbers) {</span>
+<span class="a">+    printf(&quot;Memory allocation failed.\n&quot;);</span>
+<span class="a">+    return 1;</span>
+<span class="a">+  }</span>
+<span class="a">+</span>
+<span class="a">+  srand(1234);</span>
+<span class="a">+  for (int i = 0; i &lt; N; i++) {</span>
+<span class="a">+    numbers[i] = rand() % (MAX + 1);</span>
+<span class="a">+  }</span>
+<span class="a">+</span>
+<span class="a">+  double start = omp_get_wtime();</span>
+<span class="a">+</span>
+<span class="a">+  #pragma omp parallel</span>
+<span class="a">+  {</span>
+<span class="a">+    int local[MAX + 1] = {0};</span>
+<span class="a">+</span>
+<span class="a">+    //each thread gets its own part of the array - no shared writes here</span>
+<span class="a">+    #pragma omp for</span>
+<span class="a">+    for (int i = 0; i &lt; N; i++) {</span>
+<span class="a">+      local[numbers[i]]++;</span>
+<span class="a">+    }</span>
+<span class="a">+</span>
+<span class="a">+    //only one thread at a time adds its local result to the global histogram</span>
+<span class="a">+    #pragma omp critical</span>
+<span class="a">+    {</span>
+<span class="a">+      for (int b = 0; b &lt;= MAX; b++) {</span>
+<span class="a">+        histogram[b] += local[b];</span>
+<span class="a">+      }</span>
+<span class="a">+    }</span>
+<span class="a">+  }</span>
+<span class="a">+</span>
+<span class="a">+  double parallelTime = omp_get_wtime() - start;</span>
+<span class="a">+</span>
+<span class="a">+  //the same on one thread - for comparison</span>
+<span class="a">+  int sequential[MAX + 1] = {0};</span>
+<span class="a">+  start = omp_get_wtime();</span>
+<span class="a">+  for (int i = 0; i &lt; N; i++) {</span>
+<span class="a">+    sequential[numbers[i]]++;</span>
+<span class="a">+  }</span>
+<span class="a">+  double sequentialTime = omp_get_wtime() - start;</span>
+<span class="a">+</span>
+<span class="a">+  long total = 0;</span>
+<span class="a">+  for (int b = 0; b &lt;= MAX; b++) {</span>
+<span class="a">+    printf(&quot;%d occurs %d times\n&quot;, b, histogram[b]);</span>
+<span class="a">+    total += histogram[b];</span>
+<span class="a">+    assert(histogram[b] == sequential[b]);</span>
+<span class="a">+  }</span>
+<span class="a">+</span>
+<span class="a">+  //assertion from the task - sum of the histogram must be equal to N</span>
+<span class="a">+  assert(total == N);</span>
+<span class="a">+  printf(&quot;Total numbers = %ld (N = %d) - assertion OK\n&quot;, total, N);</span>
+<span class="a">+</span>
+<span class="a">+  printf(&quot;Threads: %d\n&quot;, omp_get_max_threads());</span>
+<span class="a">+  printf(&quot;Parallel time:   %.3f ms\n&quot;, parallelTime * 1000);</span>
+<span class="a">+  printf(&quot;Sequential time: %.3f ms\n&quot;, sequentialTime * 1000);</span>
+<span class="a">+</span>
+<span class="a">+  free(numbers);</span>
+<span class="a">+  return 0;</span>
+<span class="a">+}</span></pre></details>
+  <details class="diff"><summary><code>lab6/quicksort.c</code><span class="st"><b class="pa">+103</b> <b class="mi">−0</b> <i>nowy plik</i></span></summary><pre><span class="a">+/*</span>
+<span class="a">+OpenMP - quick sort with nested parallelism (without tasks)</span>
+<span class="a">+Compile: gcc -fopenmp quicksort.c -o quicksort</span>
+<span class="a">+</span>
+<span class="a">+After partition both halves are sorted by &quot;parallel sections&quot; with 2 threads.</span>
+<span class="a">+Each section calls quickSort again, which opens a new (nested) parallel region.</span>
+<span class="a">+*/</span>
+<span class="a">+#include &lt;stdio.h&gt;</span>
+<span class="a">+#include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;omp.h&gt;</span>
+<span class="a">+</span>
+<span class="a">+#define N 10000000</span>
+<span class="a">+#define MAX_DEPTH 4        // 2^4 = 16 threads at the deepest level</span>
+<span class="a">+#define SMALL_SIZE 10000   // smaller parts are not worth a new parallel region</span>
+<span class="a">+</span>
+<span class="a">+void swap(int *a, int *b) {</span>
+<span class="a">+  int tmp = *a;</span>
+<span class="a">+  *a = *b;</span>
+<span class="a">+  *b = tmp;</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+// middle element as pivot, moved to the end</span>
+<span class="a">+int partition(int *data, int left, int right) {</span>
+<span class="a">+  int middle = left + (right - left) / 2;</span>
+<span class="a">+  swap(&amp;data[middle], &amp;data[right]);</span>
+<span class="a">+  int pivot = data[right];</span>
+<span class="a">+</span>
+<span class="a">+  int i = left;</span>
+<span class="a">+  for (int j = left; j &lt; right; j++) {</span>
+<span class="a">+    if (data[j] &lt; pivot) {</span>
+<span class="a">+      swap(&amp;data[i], &amp;data[j]);</span>
+<span class="a">+      i++;</span>
+<span class="a">+    }</span>
+<span class="a">+  }</span>
+<span class="a">+  swap(&amp;data[i], &amp;data[right]);</span>
+<span class="a">+  return i;</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+// sorts data[left..right]</span>
+<span class="a">+void quickSort(int *data, int left, int right, int depth) {</span>
+<span class="a">+  if (left &gt;= right) return;</span>
+<span class="a">+</span>
+<span class="a">+  int p = partition(data, left, right);</span>
+<span class="a">+</span>
+<span class="a">+  if (depth &lt; MAX_DEPTH &amp;&amp; right - left &gt; SMALL_SIZE) {</span>
+<span class="a">+    //two threads - one per half; each of them can open its own parallel region again</span>
+<span class="a">+    #pragma omp parallel sections num_threads(2)</span>
+<span class="a">+    {</span>
+<span class="a">+      #pragma omp section</span>
+<span class="a">+      quickSort(data, left, p - 1, depth + 1);</span>
+<span class="a">+</span>
+<span class="a">+      #pragma omp section</span>
+<span class="a">+      quickSort(data, p + 1, right, depth + 1);</span>
+<span class="a">+    }</span>
+<span class="a">+  } else {</span>
+<span class="a">+    quickSort(data, left, p - 1, depth + 1);</span>
+<span class="a">+    quickSort(data, p + 1, right, depth + 1);</span>
+<span class="a">+  }</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+int isSorted(int *data, int n) {</span>
+<span class="a">+  for (int i = 1; i &lt; n; i++) {</span>
+<span class="a">+    if (data[i - 1] &gt; data[i]) return 0;</span>
+<span class="a">+  }</span>
+<span class="a">+  return 1;</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+int main(int argc, char **argv) {</span>
+<span class="a">+</span>
+<span class="a">+  omp_set_max_active_levels(MAX_DEPTH); //enables nested parallelism (newer version of omp_set_nested)</span>
+<span class="a">+  omp_set_dynamic(0);                   //do not let OpenMP reduce number of threads</span>
+<span class="a">+</span>
+<span class="a">+  int *data = (int *)malloc(N * sizeof(int));</span>
+<span class="a">+  int *copy = (int *)malloc(N * sizeof(int));</span>
+<span class="a">+  if (!data || !copy) {</span>
+<span class="a">+    printf(&quot;Memory allocation failed.\n&quot;);</span>
+<span class="a">+    return 1;</span>
+<span class="a">+  }</span>
+<span class="a">+</span>
+<span class="a">+  srand(1234);</span>
+<span class="a">+  for (int i = 0; i &lt; N; i++) {</span>
+<span class="a">+    data[i] = rand();</span>
+<span class="a">+    copy[i] = data[i];</span>
+<span class="a">+  }</span>
+<span class="a">+</span>
+<span class="a">+  //parallel version</span>
+<span class="a">+  double start = omp_get_wtime();</span>
+<span class="a">+  quickSort(data, 0, N - 1, 0);</span>
+<span class="a">+  double parallelTime = omp_get_wtime() - start;</span>
+<span class="a">+</span>
+<span class="a">+  //sequential version - starting at MAX_DEPTH means no parallel regions are opened</span>
+<span class="a">+  start = omp_get_wtime();</span>
+<span class="a">+  quickSort(copy, 0, N - 1, MAX_DEPTH);</span>
+<span class="a">+  double sequentialTime = omp_get_wtime() - start;</span>
+<span class="a">+</span>
+<span class="a">+  printf(&quot;Parallel:   %s, %.3f ms\n&quot;, isSorted(data, N) ? &quot;sorted&quot; : &quot;NOT sorted&quot;, parallelTime * 1000);</span>
+<span class="a">+  printf(&quot;Sequential: %s, %.3f ms\n&quot;, isSorted(copy, N) ? &quot;sorted&quot; : &quot;NOT sorted&quot;, sequentialTime * 1000);</span>
+<span class="a">+  printf(&quot;Speedup: %.2fx\n&quot;, sequentialTime / parallelTime);</span>
+<span class="a">+</span>
+<span class="a">+  free(data);</span>
+<span class="a">+  free(copy);</span>
+<span class="a">+  return 0;</span>
+<span class="a">+}</span></pre></details>
+  <details class="diff"><summary><code>lab7/mandelbrot.h</code><span class="st"><b class="pa">+32</b> <b class="mi">−0</b> <i>nowy plik</i></span></summary><pre><span class="a">+/*</span>
+<span class="a">+Mandelbrot set - the same function is used by CPU (OpenMP) and GPU (CUDA)</span>
+<span class="a">+*/</span>
+<span class="a">+#ifndef MANDELBROT_H</span>
+<span class="a">+#define MANDELBROT_H</span>
+<span class="a">+</span>
+<span class="a">+#ifdef __CUDACC__</span>
+<span class="a">+#define HOST_DEVICE __host__ __device__</span>
+<span class="a">+#else</span>
+<span class="a">+#define HOST_DEVICE</span>
+<span class="a">+#endif</span>
+<span class="a">+</span>
+<span class="a">+#define WIDTH 2048</span>
+<span class="a">+#define HEIGHT 2048</span>
+<span class="a">+#define MAX_ITER 2000</span>
+<span class="a">+</span>
+<span class="a">+// number of iterations before point (px, py) escapes - bigger number = closer to the set</span>
+<span class="a">+static HOST_DEVICE int mandelbrot(int px, int py) {</span>
+<span class="a">+  double cx = -2.0 + px * 3.0 / WIDTH;    // x in &lt;-2; 1&gt;</span>
+<span class="a">+  double cy = -1.5 + py * 3.0 / HEIGHT;   // y in &lt;-1.5; 1.5&gt;</span>
+<span class="a">+  double x = 0, y = 0;</span>
+<span class="a">+  int i = 0;</span>
+<span class="a">+  while (x * x + y * y &lt;= 4.0 &amp;&amp; i &lt; MAX_ITER) {</span>
+<span class="a">+    double xNew = x * x - y * y + cx;</span>
+<span class="a">+    y = 2 * x * y + cy;</span>
+<span class="a">+    x = xNew;</span>
+<span class="a">+    i++;</span>
+<span class="a">+  }</span>
+<span class="a">+  return i;</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+#endif</span></pre></details>
+  <details class="diff"><summary><code>lab7/mandelbrot.cu</code><span class="st"><b class="pa">+46</b> <b class="mi">−0</b> <i>nowy plik</i></span></summary><pre><span class="a">+/*</span>
+<span class="a">+CUDA part - computes a range of rows of the Mandelbrot image on GPU</span>
+<span class="a">+*/</span>
+<span class="a">+#include &lt;stdio.h&gt;</span>
+<span class="a">+#include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;cuda_runtime.h&gt;</span>
+<span class="a">+#include &quot;mandelbrot.h&quot;</span>
+<span class="a">+</span>
+<span class="a">+static int *dImage = NULL;</span>
+<span class="a">+</span>
+<span class="a">+void errorexit(const char *s) {</span>
+<span class="a">+    printf(&quot;\n%s\n&quot;,s);</span>
+<span class="a">+    exit(EXIT_FAILURE);</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+__global__</span>
+<span class="a">+void mandelbrotKernel(int *image, int rowStart, int rows) {</span>
+<span class="a">+    int x = blockIdx.x * blockDim.x + threadIdx.x;</span>
+<span class="a">+    int y = blockIdx.y * blockDim.y + threadIdx.y;</span>
+<span class="a">+    if (x &lt; WIDTH &amp;&amp; y &lt; rows) {</span>
+<span class="a">+        image[y * WIDTH + x] = mandelbrot(x, rowStart + y);</span>
+<span class="a">+    }</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+//allocate GPU memory once - for the biggest chunk of rows</span>
+<span class="a">+extern &quot;C&quot; void gpuInit(int maxRows) {</span>
+<span class="a">+    if (cudaSuccess != cudaMalloc((void **)&amp;dImage, maxRows * WIDTH * sizeof(int)))</span>
+<span class="a">+        errorexit(&quot;Error allocating memory on the GPU&quot;);</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+//compute rows &lt;rowStart; rowStart+rows) and copy them into image on host</span>
+<span class="a">+extern &quot;C&quot; void gpuCompute(int *image, int rowStart, int rows) {</span>
+<span class="a">+    dim3 threads(32, 8);</span>
+<span class="a">+    dim3 blocks((WIDTH + threads.x - 1) / threads.x, (rows + threads.y - 1) / threads.y);</span>
+<span class="a">+</span>
+<span class="a">+    mandelbrotKernel&lt;&lt;&lt;blocks, threads&gt;&gt;&gt;(dImage, rowStart, rows);</span>
+<span class="a">+    if (cudaSuccess != cudaGetLastError())</span>
+<span class="a">+        errorexit(&quot;Error during kernel launch&quot;);</span>
+<span class="a">+</span>
+<span class="a">+    if (cudaSuccess != cudaMemcpy(&amp;image[rowStart * WIDTH], dImage, rows * WIDTH * sizeof(int), cudaMemcpyDeviceToHost))</span>
+<span class="a">+        errorexit(&quot;Error copying results&quot;);</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+extern &quot;C&quot; void gpuFree() {</span>
+<span class="a">+    cudaFree(dImage);</span>
+<span class="a">+}</span></pre></details>
+  <details class="diff"><summary><code>lab7/main.c</code><span class="st"><b class="pa">+110</b> <b class="mi">−0</b> <i>nowy plik</i></span></summary><pre><span class="a">+/*</span>
+<span class="a">+CUDA + OpenMP - Mandelbrot set computed together by GPU and all CPU cores</span>
+<span class="a">+Compile:</span>
+<span class="a">+  nvcc -c mandelbrot.cu -o mandelbrot.o</span>
+<span class="a">+  nvcc -Xcompiler -fopenmp main.c mandelbrot.o -o mandelbrot</span>
+<span class="a">+</span>
+<span class="a">+Rows are taken from a shared counter:</span>
+<span class="a">+  - OpenMP thread 0 drives the GPU and takes big chunks of rows (GPU_CHUNK)</span>
+<span class="a">+  - other OpenMP threads compute single rows on CPU</span>
+<span class="a">+Whoever is free takes the next rows, so GPU and CPU finish at the same time.</span>
+<span class="a">+</span>
+<span class="a">+Note: GPU is ~10x faster than all CPU cores, so CPU can add at most ~10%.</span>
+<span class="a">+*/</span>
+<span class="a">+#include &lt;stdio.h&gt;</span>
+<span class="a">+#include &lt;stdlib.h&gt;</span>
+<span class="a">+#include &lt;string.h&gt;</span>
+<span class="a">+#include &lt;omp.h&gt;</span>
+<span class="a">+#include &quot;mandelbrot.h&quot;</span>
+<span class="a">+</span>
+<span class="a">+#define GPU_CHUNK 128</span>
+<span class="a">+</span>
+<span class="a">+void gpuInit(int maxRows);</span>
+<span class="a">+void gpuCompute(int *image, int rowStart, int rows);</span>
+<span class="a">+void gpuFree();</span>
+<span class="a">+</span>
+<span class="a">+void cpuRow(int *image, int row) {</span>
+<span class="a">+  for (int x = 0; x &lt; WIDTH; x++) {</span>
+<span class="a">+    image[row * WIDTH + x] = mandelbrot(x, row);</span>
+<span class="a">+  }</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+// pixels different than in reference (GPU uses FMA - a bit different rounding than CPU)</span>
+<span class="a">+long countDifferent(int *a, int *b) {</span>
+<span class="a">+  long different = 0;</span>
+<span class="a">+  for (int i = 0; i &lt; WIDTH * HEIGHT; i++) {</span>
+<span class="a">+    if (a[i] != b[i]) different++;</span>
+<span class="a">+  }</span>
+<span class="a">+  return different;</span>
+<span class="a">+}</span>
+<span class="a">+</span>
+<span class="a">+int main(int argc, char **argv) {</span>
+<span class="a">+  int size = WIDTH * HEIGHT * sizeof(int);</span>
+<span class="a">+  int *reference = (int *)malloc(size);</span>
+<span class="a">+  int *image = (int *)malloc(size);</span>
+<span class="a">+  double start, tOneThread, tOpenMP, tGPU, tHybrid;</span>
+<span class="a">+</span>
+<span class="a">+  gpuInit(GPU_CHUNK);</span>
+<span class="a">+  gpuCompute(image, 0, 1); //first call initializes CUDA - do not measure it</span>
+<span class="a">+</span>
+<span class="a">+  //1. CPU - one thread</span>
+<span class="a">+  start = omp_get_wtime();</span>
+<span class="a">+  for (int row = 0; row &lt; HEIGHT; row++) cpuRow(reference, row);</span>
+<span class="a">+  tOneThread = omp_get_wtime() - start;</span>
+<span class="a">+</span>
+<span class="a">+  //2. CPU - OpenMP; dynamic, because rows in the middle of the image take much longer</span>
+<span class="a">+  start = omp_get_wtime();</span>
+<span class="a">+  #pragma omp parallel for schedule(dynamic)</span>
+<span class="a">+  for (int row = 0; row &lt; HEIGHT; row++) cpuRow(image, row);</span>
+<span class="a">+  tOpenMP = omp_get_wtime() - start;</span>
+<span class="a">+</span>
+<span class="a">+  //3. GPU only</span>
+<span class="a">+  memset(image, 0, size);</span>
+<span class="a">+  start = omp_get_wtime();</span>
+<span class="a">+  for (int row = 0; row &lt; HEIGHT; row += GPU_CHUNK) gpuCompute(image, row, GPU_CHUNK);</span>
+<span class="a">+  tGPU = omp_get_wtime() - start;</span>
+<span class="a">+  long gpuDiff = countDifferent(image, reference);</span>
+<span class="a">+</span>
+<span class="a">+  //4. GPU + OpenMP together</span>
+<span class="a">+  memset(image, 0, size);</span>
+<span class="a">+  //leave one hardware thread free for the system and the CUDA driver -</span>
+<span class="a">+  //with all of them busy the GPU thread waits for CPU time and the GPU stays idle</span>
+<span class="a">+  int hybridThreads = omp_get_num_procs() - 1;</span>
+<span class="a">+  int nextRow = 0, gpuRows = 0;</span>
+<span class="a">+  start = omp_get_wtime();</span>
+<span class="a">+  #pragma omp parallel num_threads(hybridThreads)</span>
+<span class="a">+  {</span>
+<span class="a">+    int isGpu = omp_get_thread_num() == 0;</span>
+<span class="a">+    int chunk = isGpu ? GPU_CHUNK : 1;</span>
+<span class="a">+</span>
+<span class="a">+    while (1) {</span>
+<span class="a">+      int row;</span>
+<span class="a">+      #pragma omp atomic capture</span>
+<span class="a">+      { row = nextRow; nextRow += chunk; }</span>
+<span class="a">+</span>
+<span class="a">+      if (row &gt;= HEIGHT) break;</span>
+<span class="a">+      int rows = (row + chunk &lt;= HEIGHT) ? chunk : HEIGHT - row;</span>
+<span class="a">+</span>
+<span class="a">+      if (isGpu) {</span>
+<span class="a">+        gpuCompute(image, row, rows);</span>
+<span class="a">+        gpuRows += rows;</span>
+<span class="a">+      } else {</span>
+<span class="a">+        cpuRow(image, row);</span>
+<span class="a">+      }</span>
+<span class="a">+    }</span>
+<span class="a">+  }</span>
+<span class="a">+  tHybrid = omp_get_wtime() - start;</span>
+<span class="a">+  long hybridDiff = countDifferent(image, reference);</span>
+<span class="a">+</span>
+<span class="a">+  printf(&quot;Image %dx%d, max %d iterations, %d CPU threads (%d in GPU + OpenMP)\n\n&quot;, WIDTH, HEIGHT, MAX_ITER, omp_get_max_threads(), hybridThreads);</span>
+<span class="a">+  printf(&quot;CPU 1 thread:   %8.1f ms\n&quot;, tOneThread * 1000);</span>
+<span class="a">+  printf(&quot;CPU OpenMP:     %8.1f ms  (%.1fx)\n&quot;, tOpenMP * 1000, tOneThread / tOpenMP);</span>
+<span class="a">+  printf(&quot;GPU:            %8.1f ms  (%.1fx)  different pixels: %ld\n&quot;, tGPU * 1000, tOneThread / tGPU, gpuDiff);</span>
+<span class="a">+  printf(&quot;GPU + OpenMP:   %8.1f ms  (%.1fx)  different pixels: %ld\n&quot;, tHybrid * 1000, tOneThread / tHybrid, hybridDiff);</span>
+<span class="a">+  printf(&quot;\nIn GPU + OpenMP the GPU computed %d of %d rows, CPU the rest\n&quot;, gpuRows, HEIGHT);</span>
+<span class="a">+</span>
+<span class="a">+  gpuFree();</span>
+<span class="a">+  free(reference);</span>
+<span class="a">+  free(image);</span>
+<span class="a">+  return 0;</span>
+<span class="a">+}</span></pre></details>
+</div>
+<script>
+{
+  const fill=(id,n,on)=>{document.getElementById(id).innerHTML=Array.from({length:n},(_,i)=>`<i class="${on(i)?'':'s'}"></i>`).join('')};
+  fill('raw',32,()=>true);
+  fill('shr',32,i=>i%8===0);
+}
+</script>
+</body>
+</html>

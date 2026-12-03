@@ -11,7 +11,8 @@
   "mounts": [
     "source=/mnt/c/Users/PlayerCoach/Documents/Projects,target=/vault,type=bind",
     "source=${localEnv:HOME}/agents,target=/agents,type=bind,readonly",
-    "source=claude-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
+    "source=claude-config-${devcontainerId},target=/home/vscode/.claude,type=volume",
+    "source=${localWorkspaceFolder}/.devcontainer,target=/workspace/.devcontainer,type=bind,readonly"
   ],
   "containerEnv": {
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
@@ -20,7 +21,7 @@
     "SSH_AUTH_SOCK": "",
     "GPG_AGENT_INFO": ""
   },
-  "runArgs": ["--security-opt=no-new-privileges"],
+  "runArgs": ["--security-opt=no-new-privileges", "--gpus=all"], 
   "postCreateCommand": "pipx install uv && pipx install graphifyy && (graphify install || true)",
   "customizations": {
     "vscode": {
@@ -31,7 +32,7 @@
         "ms-python.debugpy",
         "ms-python.vscode-python-envs",
         "ms-toolsai.jupyter",
-        "ms-toolsai.jupyter-keymap",
+        "ms-toolsai.jupyter-keymap",  
         "ms-toolsai.jupyter-renderers",
         "ms-toolsai.vscode-jupyter-cell-tags",
         "ms-toolsai.vscode-jupyter-slideshow",
