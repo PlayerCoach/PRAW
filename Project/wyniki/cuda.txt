@@ -1,0 +1,13 @@
+Merge sort - CUDA
+GPU: NVIDIA GeForce RTX 5080, 84 SMs
+N = 50000000 random ints, 10 runs per measurement
+
+Version                                | Mean [s]  | Uncertainty [s]
+---------------------------------------|-----------|----------------
+Single kernel (1 launch,  84 blocks)   |   0.01875 |         0.00003
+Multiple kernels (17 launches)         |   0.02017 |         0.00018
+thrust::sort (reference)               |   0.00583 |         0.00006
+Copy to GPU + back (not included above)|   0.02218 |         0.00023
+
+Speed-up of single kernel over multiple kernels: 1.076x
+All results are equal to std::sort.

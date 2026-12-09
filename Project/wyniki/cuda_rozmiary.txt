@@ -1,0 +1,20 @@
+== N=1000000
+Single kernel (1 launch,  84 blocks)   |   0.00032 |         0.00002
+Multiple kernels (11 launches)         |   0.00027 |         0.00000
+thrust::sort (reference)               |   0.00087 |         0.00003
+Speed-up of single kernel over multiple kernels: 0.843x
+== N=10000000
+Single kernel (1 launch,  84 blocks)   |   0.00333 |         0.00003
+Multiple kernels (15 launches)         |   0.00368 |         0.00003
+thrust::sort (reference)               |   0.00140 |         0.00003
+Speed-up of single kernel over multiple kernels: 1.104x
+== N=50000000
+Single kernel (1 launch,  84 blocks)   |   0.01889 |         0.00016
+Multiple kernels (17 launches)         |   0.02011 |         0.00004
+thrust::sort (reference)               |   0.00579 |         0.00006
+Speed-up of single kernel over multiple kernels: 1.064x
+== N=100000000
+Single kernel (1 launch,  84 blocks)   |   0.04024 |         0.00006
+Multiple kernels (18 launches)         |   0.04213 |         0.00014
+thrust::sort (reference)               |   0.01078 |         0.00008
+Speed-up of single kernel over multiple kernels: 1.047x
