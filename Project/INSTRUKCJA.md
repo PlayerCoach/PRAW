@@ -125,7 +125,89 @@ Między przejściami fazy 2 wszystkie wątki GPU muszą poczekać, aż poprzedni
 - Dane: 50 mln losowych `int` ze stałym ziarnem, więc identyczne dane w każdym uruchomieniu i w obu wersjach.
 - 10 powtórzeń każdego wariantu. W CUDA jest dodatkowo 1 rozgrzewka, której nie liczę, bo pierwsze uruchomienie ładuje kod na kartę.
 - Mierzone jest samo sortowanie: na CPU `omp_get_wtime()`, na GPU `cudaEvent`. Kopiowanie CPU ↔ GPU jest mierzone osobno.
-- **Niepewność** = odchylenie standardowe / √10, czyli standardowa niepewność średniej (typ A).
+- **Niepewność** = odchylenie standardowe / √10, czyli standardowa niepewność średniej (typ A). Szczegóły niżej.
+
+### Co znaczy niepewność
+
+Każde uruchomienie trwa trochę inaczej: wpływają na to inne procesy, taktowanie procesora i stan cache. Dlatego każdą wersję mierzę 10 razy i liczę ([common.h](src/common.h), funkcja `stats`):
+
+1. **Średnia** `t̄` = suma czasów / 10.
+2. **Odchylenie standardowe** `s = √(Σ(tᵢ − t̄)² / (n − 1))` mówi, o ile **pojedynczy** pomiar zwykle różni się od średniej.
+3. **Niepewność średniej** `u = s / √n` mówi, o ile może się mylić **sama średnia**. Średnia z 10 pomiarów jest √10 ≈ 3,16 razy pewniejsza niż jeden pomiar.
+
+To ta sama „niepewność typu A” co na laborkach z fizyki. Wynik zapisuje się jako `0,01875 ± 0,00003 s`.
+
+**Do czego się przydaje:** pokazuje, czy różnica między wersjami jest prawdziwa, czy to szum. Jeden kernel ma 0,01875 ± 0,00003 s, wiele kerneli 0,02017 ± 0,00018 s. Różnica wynosi 0,0014 s, czyli jest kilkadziesiąt razy większa od niepewności, więc jeden kernel naprawdę jest szybszy. Gdyby różnica była rzędu niepewności, nie dałoby się powiedzieć, która wersja wygrywa.
+
+### Oprowadzenie po kodzie CUDA
+
+Plik [src/mergesort_cuda.cu](src/mergesort_cuda.cu). Najlepiej czytać od `main`, a potem schodzić w dół.
+
+**1. `main`: przygotowanie**
+
+- Argumenty programu: N i liczba powtórzeń.
+- Sprawdzenie, czy karta obsługuje *cooperative launch*. Bez tego wersja z jednym kernelem nie działa.
+- `cudaOccupancyMaxActiveBlocksPerMultiprocessor` mówi, ile bloków po 1024 wątki mieści się naraz na jednym SM. Na RTX 5080 jest to 1, a SM jest 84, więc jeden kernel dostaje **84 bloki**. Dlaczego to ważne, wyjaśnia punkt 5.
+- Losowe dane i wzorzec z `std::sort` do sprawdzania wyników.
+- Trzy bufory na GPU:
+  - `dInput` to oryginalne, nieposortowane dane, których nikt nie rusza;
+  - `dData` to bufor, w którym trwa sortowanie;
+  - `dTmp` to bufor pomocniczy, bo scalanie nie może pisać tam, skąd czyta.
+- Osobny pomiar kopiowania CPU → GPU → CPU, żeby było wiadomo, ile kosztuje przesyłanie danych.
+- Trzy pomiary: wiele kerneli, jeden kernel i thrust.
+
+**2. `measure`: jak mierzę**
+
+- Pętla zaczyna od `r = -1`. To rozgrzewka, której nie liczę, bo pierwsze uruchomienie jest wolniejsze (inicjalizacja, ładowanie kodu kernela).
+- Przed każdym pomiarem kopiuję `dInput` do `dData`, czyli przywracam nieposortowane dane. Kopia idzie GPU → GPU, więc jest szybka.
+- `cudaEvent` to stoper na GPU. Mierzy czas pracy karty, a nie czas wywołania funkcji na CPU, które jest asynchroniczne.
+- Funkcja sortująca **zwraca wskaźnik na bufor z wynikiem**. Zależnie od tego, czy przejść było parzyście, czy nieparzyście wiele, wynik ląduje w `dData` albo w `dTmp`.
+- Wynik wraca na CPU i jest porównywany z `std::sort`. Przy jakiejkolwiek różnicy program kończy się błędem.
+
+**3. `sortTile`: faza 1, serce programu**
+
+Jeden blok sortuje 1024 elementy w pamięci współdzielonej (`a` i `b` to tablice `__shared__`). Każdy wątek pilnuje **jednego** elementu.
+
+- Wątek wczytuje swój element. W ostatnim, niepełnym kafelku brakujące miejsca wypełnia `INT_MAX`: te wartości trafią na koniec i nie są zapisywane z powrotem.
+- Jest 10 przejść, o szerokościach 1, 2, 4, …, 512. W każdym wątek liczy, gdzie jego element wyląduje po scaleniu:
+  `nowa pozycja = moja pozycja we własnym odcinku + ile elementów z sąsiedniego odcinka jest przede mną`.
+
+Przykład dla `[5 2 8 1]`:
+
+```
+width=1, pary [5][2] i [8][1]:
+  wątek z 5 (lewy):  pozycja 0 + ile w [2] jest < 5  = 0+1 = 1
+  wątek z 2 (prawy): pozycja 0 + ile w [5] jest ≤ 2  = 0+0 = 0     -> [2 5 1 8]
+width=2, para [2 5][1 8]:
+  2 -> 0 + |{1}|   = 1      5 -> 1 + |{1}|   = 2
+  1 -> 0 + 0       = 0      8 -> 1 + |{2,5}| = 3                   -> [1 2 5 8]
+```
+
+- Lewy odcinek liczy elementy `<` (`lowerBound`), prawy liczy `≤` (`upperBound`). Dzięki tej asymetrii dwa równe elementy nigdy nie trafią na tę samą pozycję, a ten z lewej zostaje pierwszy, więc sortowanie jest stabilne.
+- `__syncthreads()`: wszyscy kończą przejście, zanim ktokolwiek zacznie następne.
+- Zamiana `src` z `dst` (ping-pong) zamiast kopiowania.
+
+**4. Wiele kerneli: `tileSortKernel`, `mergePassKernel`, `sortMultiKernel`**
+
+- `tileSortKernel` uruchamia jeden blok na kafelek. Dla 50 mln to 48 829 bloków.
+- W `mergePassKernel` każdy wątek liczy swoje 16 elementów wyniku przez `mergePassRange` z [mergepath.h](src/mergepath.h). Ta funkcja sama znajduje swoją parę odcinków, a wyszukiwaniem binarnym (`coRank`) miejsce startu.
+- `sortMultiKernel`: CPU w pętli uruchamia jeden kernel na każde przejście (16 razy) i zamienia bufory. Uruchomienia są asynchroniczne: CPU tylko wrzuca je do kolejki, a GPU wykonuje je po kolei. **Koniec kernela jest barierą**, więc następne przejście nie ruszy, dopóki poprzednie nie skończy się w całości.
+
+**5. Jeden kernel: `singleSortKernel`, `sortSingleKernel`**
+
+Algorytm jest ten sam, tylko zamiast wielu uruchomień jest jedno, a barierą między przejściami jest `grid.sync()`. To synchronizacja **wszystkich wątków na całym GPU**, nie tylko w jednym bloku.
+
+Haczyk: `grid.sync()` działa tylko wtedy, gdy wszystkie bloki są na karcie **jednocześnie**. Przy 48 829 blokach część czekałaby w kolejce na wolny SM, a bloki już działające czekałyby w `grid.sync()` na tamte, czyli nastąpiłoby **zakleszczenie**. Dlatego:
+
+- uruchamiam tylko 84 bloki, tyle, ile karta mieści naraz, przez `cudaLaunchCooperativeKernel` (zwykłe `<<<>>>` nie gwarantuje, że wszystkie bloki będą aktywne naraz);
+- każdy blok i wątek robi w pętli wiele porcji pracy: kafelki co 84 i fragmenty wyniku co `step`. Taki wzorzec to *grid-stride loop*.
+
+CPU nie widzi, co działo się w kernelu. Żeby wiedzieć, w którym buforze jest wynik, `sortSingleKernel` liczy tę samą liczbę przejść co kernel.
+
+**6. Reszta**
+
+- `sortThrust`: gotowy `thrust::sort`, tylko jako punkt odniesienia.
+- `CHECK`: każde wywołanie CUDA jest sprawdzane. Bez tego błąd GPU przechodzi po cichu i zamiast wyniku dostaje się śmieci.
 
 ## 5. Wyniki w skrócie (N = 50 mln)
 
